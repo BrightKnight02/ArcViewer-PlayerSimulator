@@ -155,8 +155,8 @@ public class OptimizationManager
         return (constraintLowerBounds, constraintUpperBounds);
     }
     private static double[] EvaluateConstraints(OptiInfoContainer optiInfo, double[] states, 
-                                                double4x4[] lHandPoses, double4x4[] rhandPoses, 
-                                                double4x4[] neckPoses)
+                                                double[][,] lHandPoses, double[][,] rhandPoses, 
+                                                double[][,] neckPoses)
     {
         double[] constraints = new double[optiInfo.totalConstraints];
         double njs = BeatmapManager.CurrentDifficulty.noteJumpSpeed;
@@ -168,17 +168,17 @@ public class OptimizationManager
             //Debug.Log(timeIndex);
             //Debug.Log(optiInfo.times[timeIndex]);
 
-            double4x4[] handPoses = rhandPoses;
+            double[][,] handPoses = rhandPoses;
             if(curNote.Color == 0)
             {
                 handPoses = lHandPoses;
             }
             double positionErrorMagnitude = Mathf.Infinity;
-            double3 positionError;
+            double[] positionError;
             for(int j = math.max(0, timeIndex - timeIndexChange); j <= timeIndex; j++)
             {
-                positionError = SE3.ExtractPoseFromPose(handPoses[j]) 
-                                - new double3(curNote.Position[0], curNote.Position[1], (curNote.Time - optiInfo.times[j]) * njs * 0.5);
+                positionError = SE3.MatAdd(SE3.ExtractPosePos(handPoses[j]), 
+                    new double[] {-curNote.Position[0], -curNote.Position[1], -(curNote.Time - optiInfo.times[j]) * njs * 0.5});
                 positionErrorMagnitude = math.min(positionErrorMagnitude, SE3.Dot(positionError, positionError));
             }
             constraints[noteIndex * numNoteConstraints] = positionErrorMagnitude;
@@ -209,13 +209,13 @@ public class OptimizationManager
         return index;
     }
 
-    private static double EvaluateCost(double[] torques, double4x4[] pelvisPoses, OptiInfoContainer optiInfo)
+    private static double EvaluateCost(double[] torques, double[][,] pelvisPoses, OptiInfoContainer optiInfo)
     {
-        double3 pelvisPosHolder;
+        double[] pelvisPosHolder;
         double springCost = 0;
         for(int i = 0; i < optiInfo.numTimeSteps; i++)
         {
-            pelvisPosHolder = SE3.ExtractPoseFromPose(pelvisPoses[i]);
+            pelvisPosHolder = SE3.ExtractPosePos(pelvisPoses[i]);
             springCost += SE3.Dot(pelvisPosHolder, pelvisPosHolder);
         }
         return SE3.Dot(torques, torques) + springCost;
@@ -229,21 +229,23 @@ public class OptimizationManager
         (velocities, accelerations) = StateDerivatives(states, optiInfo);
 
         double[] allTorques = new double[optiInfo.totalNumStates];
-        double4x4[] lHandPoses = new double4x4[optiInfo.numTimeSteps];
-        double4x4[] rhandPoses = new double4x4[optiInfo.numTimeSteps];
-        double4x4[] neckPoses = new double4x4[optiInfo.numTimeSteps];
-        double4x4[] pelvisPoses = new double4x4[optiInfo.numTimeSteps];
+        double[][,] lHandPoses = new double[optiInfo.numTimeSteps][,];
+        double[][,] rhandPoses = new double[optiInfo.numTimeSteps][,];
+        double[][,] neckPoses = new double[optiInfo.numTimeSteps][,];
+        double[][,] pelvisPoses = new double[optiInfo.numTimeSteps][,];
 
         double[] torqueHolder = new double[robotSys.numInputs];
-        double4x4[] poseHolder = new double4x4[robotSys.numInputs];
+        double[][,] poseHolder = new double[robotSys.numInputs][,];
+        double[,] tauJacobianHolder;
+        double[,][,] worldPoseJacobianHolder;
 
         for(int i = 0; i < optiInfo.numTimeSteps; i++)
         {
             int startIndex = i * robotSys.numInputs;
             int stopIndex = startIndex + robotSys.numInputs;
-            (torqueHolder, poseHolder) = robotSys.InverseDynamicsInputs(states[startIndex..stopIndex],
-                                                                        velocities[startIndex..stopIndex],
-                                                                        accelerations[startIndex..stopIndex]);
+            (torqueHolder, poseHolder, tauJacobianHolder, worldPoseJacobianHolder) = robotSys.InverseDynamicsInputs(states[startIndex..stopIndex],
+                                                                                                                    velocities[startIndex..stopIndex],
+                                                                                                                    accelerations[startIndex..stopIndex]);
             lHandPoses[i] = poseHolder[optiInfo.lHandIndex];
             rhandPoses[i] = poseHolder[optiInfo.rHandIndex];
             neckPoses[i] = poseHolder[optiInfo.headIndex];

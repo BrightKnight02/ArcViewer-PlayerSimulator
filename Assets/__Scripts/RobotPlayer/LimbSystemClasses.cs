@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Windows.Forms;
 using Unity.Mathematics;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -9,23 +10,20 @@ using UnityEngine;
 public class ConnectedLimbSystem
 {
     public Limb root;
+    public Limb[] limbs;
     public int numInputs;
     public double[] jointLowerLimits;
     public double[] jointUpperLimits;
+    public double[][] limbWorldScrews;
+    public double[][] limbBodyScrews;
 
-    public double4x4 debugPose1;
-    public double4x4 debugPose2;
+    public double[][,] relativePosesdb;
 
-    public double4x4[] relativePosesdb;
+    public double[][] twistsdb;
 
-    public double3[] twistRotdb;
-    public double3[] twistTransdb;
+    public double[][] dTwistsdb;
 
-    public double3[] dTwistRotdb;
-    public double3[] dTwistTransdb;
-
-    public double3[] wrenchMomentsdb;
-    public double3[] wrenchForcesdb;
+    public double[][] wrenchesdb;
 
     public GameObject sysObject;
 
@@ -66,13 +64,18 @@ public class ConnectedLimbSystem
             }
             else
             {
-                limbs[i].relLinkPose = math.mul(SE3.PoseInverse(limbs[i].homePose), limbs[i].prevLimb.homePose);
+                limbs[i].relLinkPose = SE3.MatMul(SE3.PoseInverse(limbs[i].homePose), limbs[i].prevLimb.homePose);
             }
         }
         Debug.Log("Before calculating offsets");
         DetermineInputOffset(this.root, 0); // I think this should return the total number of inputs
         this.jointUpperLimits = new double[this.numInputs];
         this.jointLowerLimits = new double[this.numInputs];
+        this.limbWorldScrews = new double[this.numInputs][];
+        this.limbBodyScrews = new double[this.numInputs][];
+
+
+        this.limbs = limbs; //leaves limbs unordered
         SetupArrays(this.root);
         Debug.Log("Finished limb system construction");
     }
@@ -100,6 +103,8 @@ public class ConnectedLimbSystem
             int writeIndex = limb.inputOffset + i;
             this.jointLowerLimits[writeIndex] = limb.lowerJointLimits[i];
             this.jointUpperLimits[writeIndex] = limb.upperJointLimits[i];
+            this.limbWorldScrews[writeIndex] = limb.WorldScrewAxes[i];
+            this.limbBodyScrews[writeIndex] = limb.BodyScrewAxes[i];
         }
         for(int i = 0; i < limb.nextLimbs.Length; i++)
         {
@@ -110,87 +115,99 @@ public class ConnectedLimbSystem
     public void OrientGameObjects(double[] positionVector)
     {
         //Debug.Log(positionVector.ToString());
-        PoseWalker(positionVector, root, double4x4.identity);
+        PoseWalker(ref positionVector, this.root, SE3.Identity(4));
     }
-    private void PoseWalker(double[] positionVector, Limb limb, double4x4 prevPose)
+    private void PoseWalker(ref double[] positionVector, Limb limb, double[,] prevPose)
     {
-        double4x4 limbPose = math.mul(limb.RelativePoseFromInput(positionVector), prevPose);
-        double4x4 worldPose = SE3.PoseInverse(limbPose);
+        double[,] limbPose = SE3.MatMul(limb.RelativePoseFromInput(positionVector), prevPose);
+        double[,] worldPose = SE3.PoseInverse(limbPose);
 
-        limb.visObject.transform.position = new float3(SE3.ExtractPoseFromPose(worldPose));
-        limb.visObject.transform.rotation = math.quaternion(new float3x3(SE3.ExtractPoseRotation(worldPose)));
+        limb.visObject.transform.position = new float3((float)worldPose[0, 3], (float)worldPose[1, 3], (float)worldPose[2, 3]);
+        limb.visObject.transform.rotation = math.quaternion(new float3x3((float)worldPose[0, 0], (float)worldPose[0, 1], (float)worldPose[0, 2],
+                                                                         (float)worldPose[1, 0], (float)worldPose[1, 1], (float)worldPose[1, 2],
+                                                                         (float)worldPose[2, 0], (float)worldPose[2, 1], (float)worldPose[2, 2]));
 
         for(int i = 0; i < limb.nextLimbs.Length; i++)
         {
-            PoseWalker(positionVector, limb.nextLimbs[i], limbPose);
+            PoseWalker(ref positionVector, limb.nextLimbs[i], limbPose);
         }
     }
-
-    public (double[], double4x4[]) InverseDynamicsInputs(double[] states, double[] velocities, double[] accelerations)
+    // -------------------------------------------------------------------------------------
+    //                                 THE IMPORTANT THING
+    // -------------------------------------------------------------------------------------
+    public (double[], double[][,], double[,], double[,][,]) InverseDynamicsInputs(double[] states, double[] velocities, double[] accelerations)
     {
         // calculates the inverse dynamics of a Limb System based on the current joint states and derivatives.
         // impliments the Newton-Euler Inverse Dynamics Algorithm from Modern Robotics by Lynch and Park
         // as seen in section 8.3.2 with modifications for connected open chains.
         // The tree structure caused by connected open chains makes this annoying.
 
-        double4x4[] relativePoses = new double4x4[states.Length];
-        double4x4[] worldPoses = new double4x4[states.Length];
+        double[][,] relPoses = new double[states.Length][,];
+        double[][,] relPosesJac = new double[states.Length][,]; //1D since J matrix is diagonal
+        double[][,] worldPoses = new double[states.Length][,];
+        double[,][,] worldPosesJac = new double[states.Length, states.Length][,];
 
-        double3[] twistRot = new double3[states.Length];
-        double3[] twistTrans = new double3[states.Length];
 
-        double3[] dTwistRot = new double3[states.Length];
-        double3[] dTwistTrans = new double3[states.Length];
+        double[][] twists = new double[states.Length][];
+        double[,][] twistsJac = new double[states.Length, states.Length + velocities.Length][];
+        double[][] dTwists = new double[states.Length][];
+        double[,][] dTwistsJac = new double[states.Length, states.Length + velocities.Length + accelerations.Length][];
 
-        InverseDynamicsForwardStep(this.root, states, velocities, accelerations, ref relativePoses, ref twistRot, ref twistTrans, ref dTwistRot, ref dTwistTrans);
-        CalcWorldPoses(this.root, ref relativePoses, ref worldPoses);
+        InverseDynamicsForwardStep(this.root, states, velocities, accelerations, ref relPoses, ref relPosesJac, ref twists, ref twistsJac, ref dTwists, ref dTwistsJac);
+        CalcWorldPoses(this.root, ref relPoses, ref worldPoses, ref states, ref worldPosesJac); //must be after forward step since relative poses are calculated there
 
-        double3[] wrenchMoments = new double3[states.Length];
-        double3[] wrenchForces = new double3[states.Length];
+        double[][] wrenches = new double[states.Length][];
+        double[,][] wrenchesJac = new double[states.Length, states.Length + velocities.Length + accelerations.Length][];
 
         InverseDynamicsBackwardStep(this.root, states, velocities, accelerations,
-                                                   ref relativePoses, ref twistRot, ref twistTrans, ref dTwistRot,
-                                                   ref dTwistTrans, ref wrenchMoments, ref wrenchForces);
+                                                   ref relPoses, ref relPosesJac,
+                                                   ref twists, ref twistsJac,
+                                                   ref dTwists, ref dTwistsJac,
+                                                   ref wrenches, ref wrenchesJac);
 
         double[] jointInputs = new double[states.Length];
-        CalcJointForces(this.root, ref wrenchMoments, ref wrenchForces, ref jointInputs);
+        double[,] jointInputsJac = new double[states.Length, states.Length + velocities.Length + accelerations.Length];
+        CalcJointForces(this.root, ref wrenches, ref wrenchesJac, ref jointInputs, ref jointInputsJac);
 
-        this.relativePosesdb = relativePoses;
+        this.relativePosesdb = relPoses;
 
-        this.twistRotdb = twistRot;
-        this.twistTransdb = twistTrans;
+        this.twistsdb = twists;
+        this.dTwistsdb = dTwists;
+        this.wrenchesdb = wrenches;
 
-        this.dTwistRotdb = dTwistRot;
-        this.dTwistTransdb = dTwistTrans;
-
-        this.wrenchMomentsdb = wrenchMoments;
-        this.wrenchForcesdb = wrenchForces;
-
-        return (jointInputs, worldPoses);
+        return (jointInputs, worldPoses, jointInputsJac, worldPosesJac);
 
     }
     private void InverseDynamicsForwardStep(Limb limb, double[] states, double[] velocities, double[] accelerations,
-                                            ref double4x4[] relativePoses,
-                                            ref double3[] twistRot, ref double3[] twistTrans,
-                                            ref double3[] dTwistRot, ref double3[] dTwistTrans)
+                                            ref double[][,] relPoses, ref double[][,] relPosesJac,
+                                            ref double[][] twists, ref double[,][] twistsJac,
+                                            ref double[][] dTwists, ref double[,][] dTwistsJac)
     {
         // used for unpacking
-        double3 tempRot;
-        double3 tempTrans;
+        double[] tempTwist;
 
-        double3 prevTwistRot;
-        double3 prevTwistTrans;
-        double3 prevDTwistRot;
-        double3 prevDTwistTrans;
+        double[] prevTwist;
+        double[] prevDTwist;
+        double[][] prevTwistJac = new double[states.Length + velocities.Length][];
+        double[][] prevDTwistJac = new double[states.Length + velocities.Length + accelerations.Length][];
 
         for(int inputIndex = 0; inputIndex < limb.numInputs; inputIndex++)
         {
             int writeIndex = inputIndex + limb.inputOffset;
             // T_{i, i-1} = exp(-[A_i] \theta_i) * M_{i, i-1}
-            relativePoses[writeIndex] = SE3.ScrewMatrixExponential(-limb.LinkScrewRotAxes[inputIndex], -limb.LinkScrewTransAxes[inputIndex], states[writeIndex]);
+            relPoses[writeIndex] = SE3.ScrewMatrixExponential(SE3.MatMulScalar(limb.BodyScrewAxes[inputIndex], -1.0), states[writeIndex]);
+
+            double[,] rot = SE3.ExtractPoseRotation(relPoses[writeIndex]);
+            double[,] omegaSkewed = SE3.SkewedVector(new double[] { -limb.BodyScrewAxes[inputIndex][0], -limb.BodyScrewAxes[inputIndex][1], -limb.BodyScrewAxes[inputIndex][2] });
+            double[,] rotDerivative = SE3.MatAdd(SE3.MatMulScalar(omegaSkewed, math.cos(states[writeIndex])),
+                                                 SE3.MatMulScalar(SE3.MatMul(omegaSkewed, omegaSkewed), math.sin(states[writeIndex])));
+
+            relPosesJac[writeIndex] = SE3.PoseFromRotAndPos(rotDerivative, SE3.MatMul(rot, new double[] { -limb.BodyScrewAxes[inputIndex][3], -limb.BodyScrewAxes[inputIndex][4], -limb.BodyScrewAxes[inputIndex][5] }));
+            relPosesJac[writeIndex][3, 3] = 0;
             if(inputIndex == 0)
             {
-                relativePoses[writeIndex] = math.mul(relativePoses[writeIndex], limb.relLinkPose);
+                relPoses[writeIndex] = SE3.MatMul(relPoses[writeIndex], limb.relLinkPose);
+                relPosesJac[writeIndex] = SE3.MatMul(relPosesJac[writeIndex], limb.relLinkPose);
             }
             // the pose calculations is technically repeated code from Limb but I don't care. I can't get all the poses easily from how that function is defined.
 
@@ -199,58 +216,134 @@ public class ConnectedLimbSystem
             {
                 if(writeIndex == 0)
                 {
-                    prevTwistRot = double3.zero;
-                    prevTwistTrans = double3.zero;
-                    prevDTwistRot = double3.zero;
-                    prevDTwistTrans = new double3(0, -9.81f, 0);
+                    prevTwist = new double[6];
+                    prevDTwist = new double[6];
+                    prevDTwist[4] = -9.81;
+
+                    for(int i = 0; i < prevTwistJac.Length; i++)
+                    {
+                        prevTwistJac[i] = new double[6];
+                    }
+                    for(int i = 0; i < prevDTwistJac.Length; i++)
+                    {
+                        prevDTwistJac[i] = new double[6];
+                    }
+
                 }
                 else
                 {
                     int prevLimbIndex = limb.prevLimb.inputOffset + limb.prevLimb.numInputs - 1;
-                    prevTwistRot = twistRot[prevLimbIndex];
-                    prevTwistTrans = twistTrans[prevLimbIndex];
-                    prevDTwistRot = dTwistRot[prevLimbIndex];
-                    prevDTwistTrans = dTwistTrans[prevLimbIndex];
+                    prevTwist = twists[prevLimbIndex];
+                    prevDTwist = dTwists[prevLimbIndex];
+
+                    for(int j = 0; j < prevTwistJac.Length; j++)
+                    {
+                        prevTwistJac[j] = twistsJac[prevLimbIndex, j];
+                    }
+                    for(int j = 0; j < prevDTwistJac.Length; j++)
+                    {
+                        //Debug.Log($"j: {j}, prevLimbIndex: {prevLimbIndex}");
+                        prevDTwistJac[j] = dTwistsJac[prevLimbIndex, j];
+                    }
+
                 }
             }
             else
             {
                 int prevWrite = writeIndex - 1;
-                prevTwistRot = twistRot[prevWrite];
-                prevTwistTrans = twistTrans[prevWrite];
-                prevDTwistRot = dTwistRot[prevWrite];
-                prevDTwistTrans = dTwistTrans[prevWrite];
+                prevTwist = twists[prevWrite];
+                prevDTwist = dTwists[prevWrite];
+                for(int i = 0; i < prevTwistJac.Length; i++)
+                {
+                    prevTwistJac[i] = twistsJac[prevWrite, i];
+                }
+                for(int j = 0; j < prevDTwistJac.Length; j++)
+                {
+                    prevDTwistJac[j] = dTwistsJac[prevWrite, j];
+                }
             }
 
+            double[,] poseBigAdjoint = SE3.AdjointBigSE3(relPoses[writeIndex]);
+            double[,] dPoseBigAdjoint = BigAdjointThetaDerivative(relPoses[writeIndex], relPosesJac[writeIndex]);
             // V_i = Ad_{T_{i, i-1}}(V_{i-1}) + A_i * \dot\theta
-            (tempRot, tempTrans) = SE3.AdjointBigSE3(relativePoses[writeIndex], prevTwistRot, prevTwistTrans);
-            twistRot[writeIndex] = limb.LinkScrewRotAxes[inputIndex] * velocities[writeIndex] + tempRot;
-            twistTrans[writeIndex] = limb.LinkScrewTransAxes[inputIndex] * velocities[writeIndex] + tempTrans;
+            tempTwist = SE3.MatMul(poseBigAdjoint, prevTwist);
+            twists[writeIndex] = SE3.MatAdd(SE3.MatMulScalar(limb.BodyScrewAxes[inputIndex], velocities[writeIndex]), tempTwist);
 
             // \dot V_i = Ad_{T_{i, i-1}}(\dot V_{i-1}) + ad_{V_i}(A_i) * \dot\theta + A_i * \ddot\theta
-            (dTwistRot[writeIndex], dTwistTrans[writeIndex]) = SE3.AdjointBigSE3(relativePoses[writeIndex], prevDTwistRot, prevDTwistTrans);
-            (tempRot, tempTrans) = SE3.AdjointLittleSE3(twistRot[writeIndex], twistTrans[writeIndex], limb.LinkScrewRotAxes[inputIndex], limb.LinkScrewTransAxes[inputIndex]);
-            dTwistRot[writeIndex] += tempRot * velocities[writeIndex] + limb.LinkScrewRotAxes[inputIndex] * accelerations[writeIndex];
-            dTwistTrans[writeIndex] += tempTrans * velocities[writeIndex] + limb.LinkScrewTransAxes[inputIndex] * accelerations[writeIndex];
+            //Debug.Log($"WriteIndex: {writeIndex}");
+            double[,] twistLittleAdjoint = SE3.AdjointLittleSE3(twists[writeIndex]);
+            dTwists[writeIndex] = SE3.MatMul(poseBigAdjoint, prevDTwist);
+            tempTwist = SE3.MatMulScalar(SE3.MatMul(twistLittleAdjoint, limb.BodyScrewAxes[inputIndex]), velocities[writeIndex]);
+            dTwists[writeIndex] = SE3.MatAdd(dTwists[writeIndex], tempTwist);
+            dTwists[writeIndex] = SE3.MatAdd(dTwists[writeIndex], SE3.MatMulScalar(limb.BodyScrewAxes[inputIndex], accelerations[writeIndex]));
+
+            // can do all twist jacs in one pass
+            for(int j = 0; j < states.Length; j++)
+            {
+                if(j > writeIndex)//after the write index all should be zero
+                {
+                    twistsJac[writeIndex, j] = SE3.zero6;
+                    twistsJac[writeIndex, states.Length + j] = SE3.zero6;
+                    dTwistsJac[writeIndex, j] = SE3.zero6;
+                    dTwistsJac[writeIndex, states.Length + j] = SE3.zero6;
+                    dTwistsJac[writeIndex, states.Length + velocities.Length + j] = SE3.zero6;
+                }
+                else
+                {
+                    twistsJac[writeIndex, j] = SE3.MatMul(poseBigAdjoint, prevDTwistJac[j]);
+                    twistsJac[writeIndex, states.Length + j] = SE3.MatMul(poseBigAdjoint, prevDTwistJac[states.Length + j]);
+
+                    if(j == writeIndex)
+                    {
+                        twistsJac[writeIndex, j] = SE3.MatAdd(twistsJac[writeIndex, j],
+                                                                    SE3.MatMul(dPoseBigAdjoint, prevTwist));
+                        twistsJac[writeIndex, states.Length + j] = SE3.MatAdd(twistsJac[writeIndex, states.Length + j], limb.BodyScrewAxes[inputIndex]);
+                    }
+                    dTwistsJac[writeIndex, j] = SE3.MatAdd(SE3.MatMul(poseBigAdjoint, prevDTwistJac[j]),
+                                                           SE3.MatMul(SE3.AdjointLittleSE3(twistsJac[writeIndex, j]), SE3.MatMulScalar(limb.BodyScrewAxes[inputIndex], velocities[writeIndex])));
+                    dTwistsJac[writeIndex, states.Length + j] = SE3.MatAdd(SE3.MatMul(poseBigAdjoint, prevDTwistJac[states.Length + j]),
+                                                                           SE3.MatMul(SE3.AdjointLittleSE3(twistsJac[writeIndex, j]), SE3.MatMulScalar(limb.BodyScrewAxes[inputIndex], velocities[writeIndex])));
+                    dTwistsJac[writeIndex, states.Length + velocities.Length + j] = SE3.MatMul(poseBigAdjoint, prevDTwistJac[states.Length + velocities.Length + j]);
+                    if(j == writeIndex)
+                    {
+                        dTwistsJac[writeIndex, j] = SE3.MatAdd(dTwistsJac[writeIndex, j],
+                                                               SE3.MatMul(dPoseBigAdjoint, prevDTwist));
+                        dTwistsJac[writeIndex, states.Length + j] = SE3.MatAdd(dTwistsJac[writeIndex, states.Length + j], SE3.MatMul(twistLittleAdjoint, limb.BodyScrewAxes[inputIndex]));
+                        dTwistsJac[writeIndex, states.Length + velocities.Length + j] = SE3.MatAdd(dTwistsJac[writeIndex, states.Length + velocities.Length + j], limb.BodyScrewAxes[inputIndex]);
+                    }
+                }
+            }
         }
         for(int i = 0; i < limb.nextLimbs.Length; i++)
         {
-            InverseDynamicsForwardStep(limb.nextLimbs[i], states, velocities, accelerations, ref relativePoses, ref twistRot, ref twistTrans, ref dTwistRot, ref dTwistTrans);
+            InverseDynamicsForwardStep(limb.nextLimbs[i], states, velocities, accelerations, ref relPoses, ref relPosesJac, ref twists, ref twistsJac, ref dTwists, ref dTwistsJac);
         }
     }
 
+    private double[,] BigAdjointThetaDerivative(double[,] pose, double[,] dpose)
+    {
+        double[,] rot = SE3.ExtractPoseRotation(pose);
+        double[,] drot = SE3.ExtractPoseRotation(dpose);
+        double[,] skewedPos = SE3.SkewedVector(SE3.ExtractPosePos(pose));
+        double[,] dSkewedPos = SE3.SkewedVector(SE3.ExtractPosePos(dpose));
+
+        double[,] lowerLeftMatrix = SE3.MatAdd(SE3.MatMul(dSkewedPos, rot), SE3.MatMul(skewedPos, drot));
+
+        double[][,] row1 = new double[][,] { drot, null };
+        double[][,] row2 = new double[][,] { lowerLeftMatrix, drot };
+
+        return SE3.BlockMatrix(new double[][][,] { row1, row2 });
+    }
+
     private void InverseDynamicsBackwardStep(Limb limb, double[] states, double[] velocities, double[] accelerations,
-                                            ref double4x4[] relativePoses,
-                                            ref double3[] twistRot, ref double3[] twistTrans,
-                                            ref double3[] dTwistRot, ref double3[] dTwistTrans,
-                                            ref double3[] wrenchMoments, ref double3[] wrenchForces)
+                                            ref double[][,] relativePoses, ref double[][,] relativePosesJac, ref double[][] twists, ref double[,][] twistsJac,
+                                            ref double[][] dTwists, ref double[,][] dTwistsJac, ref double[][] wrenches, ref double[,][] wrenchesJac)
     {
         // sets the elements of wrenchMoments and wrenchForces corresponding to limb
 
 
         // used for unpacking
-        double3 tempMoment;
-        double3 tempForce;
+        double[] tempWrench;
 
         for(int inputIndex = limb.numInputs - 1; inputIndex > -1; inputIndex--)
         {
@@ -259,76 +352,181 @@ public class ConnectedLimbSystem
             // Only do inertia calculations
             if(inputIndex == limb.numInputs - 1)
             {
-                // F_i = sum(Ad_{T_{next, i}^T F_{next}) + G_i \dot V_i - ad_{V_i}^T (G_i V_i)
-                wrenchMoments[writeIndex] = math.mul(limb.inertia, dTwistRot[writeIndex]);
-                wrenchForces[writeIndex] = limb.mass * dTwistTrans[writeIndex];
 
-                (tempMoment, tempForce) = SE3.AdjointTransposeLittleSE3(twistRot[writeIndex], twistTrans[writeIndex],
-                    math.mul(limb.inertia, dTwistRot[writeIndex]), limb.mass * twistTrans[writeIndex]);
-                wrenchMoments[writeIndex] -= tempMoment;
-                wrenchForces[writeIndex] -= tempForce;
+                // F_i = sum(Ad_{T_{next, i}^T F_{next}) + G_i \dot V_i - ad_{V_i}^T (G_i V_i)
+                double[,] littleAdjointT = SE3.AdjointTransposeLittleSE3(twists[writeIndex]);
+
+                wrenches[writeIndex] = SE3.MatMul(limb.inertialTensor, dTwists[writeIndex]); // G_i \dot V_i
+
+                tempWrench = SE3.MatMulScalar(SE3.MatMul(littleAdjointT, SE3.MatMul(limb.inertialTensor, dTwists[writeIndex])), -1.0); //- ad_{V_i}^T (G_i V_i)
+                wrenches[writeIndex] = SE3.MatAdd(tempWrench, wrenches[writeIndex]);
+                for(int j = 0; j < states.Length; j++)
+                {
+                    wrenchesJac[writeIndex, j] = SE3.MatAdd(SE3.MatMul(limb.inertialTensor, dTwistsJac[writeIndex, j]),
+                                                            SE3.MatMul(SE3.AdjointTransposeLittleSE3(twistsJac[writeIndex, j]), SE3.MatMul(limb.inertialTensor, SE3.MatMulScalar(twists[writeIndex], -1.0))));
+                    wrenchesJac[writeIndex, j] = SE3.MatAdd(wrenchesJac[writeIndex, j], SE3.MatMul(littleAdjointT, SE3.MatMul(limb.inertialTensor, SE3.MatMulScalar(twistsJac[writeIndex, j], -1.0))));
+
+                    wrenchesJac[writeIndex, j + states.Length] = SE3.MatAdd(SE3.MatMul(limb.inertialTensor, dTwistsJac[writeIndex, j + states.Length]),
+                                                            SE3.MatMul(SE3.AdjointTransposeLittleSE3(twistsJac[writeIndex, j + states.Length]), SE3.MatMul(limb.inertialTensor, SE3.MatMulScalar(twists[writeIndex], -1.0))));
+                    wrenchesJac[writeIndex, j + states.Length] = SE3.MatAdd(wrenchesJac[writeIndex, j + states.Length], SE3.MatMul(littleAdjointT, SE3.MatMul(limb.inertialTensor, SE3.MatMulScalar(twistsJac[writeIndex, j + states.Length], -1.0))));
+
+                    wrenchesJac[writeIndex, j + states.Length + velocities.Length] = SE3.MatMul(limb.inertialTensor, dTwistsJac[writeIndex, j + states.Length]);
+
+                }
+
+                //sum of nexts
                 for(int outputIndex = 0; outputIndex < limb.nextLimbs.Length; outputIndex++)
                 {
-                    if(limb.nextLimbs.Length == 0)
+                    if(limb.nextLimbs.Length != 0)
                     {
-                        // contact force calc to add to end limbs goes here
-
-                        wrenchMoments[writeIndex] += double3.zero;
-                        wrenchForces[writeIndex] += double3.zero;
-                    }
-                    else
-                    {
-
                         int nextLimbIndex = limb.nextLimbs[outputIndex].inputOffset;
                         // calculates the wrench of nextLimb[outputIndex] before adding
                         // its contribution to the wrench of this limb
                         InverseDynamicsBackwardStep(limb.nextLimbs[outputIndex], states, velocities, accelerations,
-                                                ref relativePoses, ref twistRot, ref twistTrans, ref dTwistRot, ref dTwistTrans, ref wrenchMoments, ref wrenchForces);
+                                                ref relativePoses, ref relativePosesJac, ref twists, ref twistsJac,
+                                                ref dTwists, ref dTwistsJac, ref wrenches, ref wrenchesJac);
 
-                        (tempMoment, tempForce) = SE3.AdjointTransposeBigSE3(relativePoses[nextLimbIndex], wrenchMoments[nextLimbIndex], wrenchForces[nextLimbIndex]);
-                        wrenchMoments[writeIndex] += tempMoment;
-                        wrenchForces[writeIndex] += tempForce;
+                        //sum(Ad_{T_{next, i}^T F_{next})
+                        double[,] bigAdjoint = SE3.AdjointTransposeBigSE3(relativePoses[nextLimbIndex]);
+                        tempWrench = SE3.MatMul(bigAdjoint, wrenches[nextLimbIndex]);
+                        wrenches[writeIndex] = SE3.MatAdd(wrenches[writeIndex], tempWrench);
+                        for(int j = 0; j < states.Length; j++)
+                        {
+                            wrenchesJac[writeIndex, j] = SE3.MatAdd(wrenchesJac[writeIndex, j], SE3.MatMul(bigAdjoint, wrenchesJac[nextLimbIndex, j]));
+                            if(j == writeIndex)
+                            {
+                                double[,] dBigAdjoint = BigAdjointThetaDerivative(relativePoses[nextLimbIndex], relativePosesJac[nextLimbIndex]);
+                                wrenchesJac[writeIndex, j] = SE3.MatAdd(wrenchesJac[writeIndex, j], SE3.MatMul(dBigAdjoint, wrenches[nextLimbIndex]));
+                            }
+
+                            wrenchesJac[writeIndex, j + states.Length] = SE3.MatAdd(wrenchesJac[writeIndex, j + states.Length], SE3.MatMul(bigAdjoint, wrenchesJac[writeIndex, j + states.Length]));
+                            wrenchesJac[writeIndex, j + states.Length + velocities.Length] = SE3.MatAdd(wrenchesJac[writeIndex, j + states.Length + velocities.Length], SE3.MatMul(bigAdjoint, wrenchesJac[writeIndex, j + states.Length + velocities.Length]));
+                        }
                     }
                 }
             }
             else
             {
                 // sublinks for a limb have no inertial components, so only the component from the link upstream contributes
-                (wrenchMoments[writeIndex], wrenchForces[writeIndex]) = SE3.AdjointTransposeBigSE3(relativePoses[writeIndex + 1],
-                                                                                wrenchMoments[writeIndex + 1], wrenchForces[writeIndex + 1]);
+                double[,] bigAdjoint = SE3.AdjointTransposeBigSE3(relativePoses[writeIndex + 1]);
+                wrenches[writeIndex] = SE3.MatMul(bigAdjoint, wrenches[writeIndex + 1]);
+                for(int j = 0; j < states.Length; j++)
+                {
+                    wrenchesJac[writeIndex, j] = SE3.MatMul(bigAdjoint, wrenchesJac[writeIndex + 1, j]);
+                    wrenchesJac[writeIndex, j + states.Length] = SE3.MatMul(bigAdjoint, wrenchesJac[writeIndex + 1, j + states.Length]);
+                    wrenchesJac[writeIndex, j + states.Length + velocities.Length] = SE3.MatMul(bigAdjoint, wrenchesJac[writeIndex + 1, j + states.Length + velocities.Length]);
+                    if(j == writeIndex)
+                    {
+                        double[,] dBigAdjoint = BigAdjointThetaDerivative(relativePoses[writeIndex + 1], relativePosesJac[writeIndex + 1]);
+                        wrenchesJac[writeIndex, j] = SE3.MatAdd(SE3.MatMul(dBigAdjoint, wrenches[writeIndex + 1]), wrenchesJac[writeIndex, j]);
+                    }
+                }
             }
         }
     }
 
-    private void CalcJointForces(Limb limb, ref double3[] wrenchMoments, ref double3[] wrenchForces, ref double[] jointInputs)
+    private void CalcJointForces(Limb limb, ref double[][] wrenches, ref double[,][] wrenchesJac, ref double[] jointInputs, ref double[,] jointInputsJac)
     {
         for(int i = 0; i < limb.numInputs; i++)
         {
             int writeIndex = limb.inputOffset + i;
-            jointInputs[writeIndex] = math.mul(limb.LinkScrewRotAxes[i], wrenchMoments[writeIndex]) + math.mul(limb.LinkScrewTransAxes[i], wrenchForces[writeIndex]);
+            jointInputs[writeIndex] = SE3.Dot(limb.BodyScrewAxes[i], wrenches[writeIndex]);
+            for(int j = 0; j < this.numInputs * 3; j++)
+            {
+                jointInputsJac[writeIndex, j] = SE3.Dot(limb.BodyScrewAxes[i], wrenchesJac[writeIndex, j]);
+            }
         }
         for(int i = 0; i < limb.nextLimbs.Length; i++)
         {
-            CalcJointForces(limb.nextLimbs[i], ref wrenchMoments, ref wrenchForces, ref jointInputs);
+            CalcJointForces(limb.nextLimbs[i], ref wrenches, ref wrenchesJac, ref jointInputs, ref jointInputsJac);
         }
     }
-    private void CalcWorldPoses(Limb limb, ref double4x4[] relativePoses, ref double4x4[] worldPoses)
+    private void CalcWorldPoses(Limb limb, ref double[][,] relativePoses, ref double[][,] worldPoses, ref double[] theta, ref double[,][,] worldPosesJacobian)
     {
+        double[,] relPoseInv = SE3.PoseInverse(relativePoses[limb.inputOffset]);
+        //Debug.Log($"Running {limb.name} CalcWorldPoses");
         if(limb.inputOffset == 0)
         {
-            worldPoses[0] = SE3.PoseInverse(relativePoses[0]);
+            worldPoses[0] = relPoseInv;
+
         }
         else
         {
-            worldPoses[limb.inputOffset] = math.mul(worldPoses[limb.prevLimb.inputOffset + limb.prevLimb.numInputs - 1], SE3.PoseInverse(relativePoses[limb.inputOffset]));
+            worldPoses[limb.inputOffset] = SE3.MatMul(worldPoses[limb.prevLimb.inputOffset + limb.prevLimb.numInputs - 1], relPoseInv);
         }
         for(int i = 1; i < limb.numInputs; i++)
         {
-            worldPoses[limb.inputOffset + i] = math.mul(worldPoses[limb.inputOffset + i - 1], SE3.PoseInverse(relativePoses[limb.inputOffset + i]));
+            worldPoses[limb.inputOffset + i] = SE3.MatMul(worldPoses[limb.inputOffset - 1 + i], SE3.PoseInverse(relativePoses[limb.inputOffset + i]));
         }
+
+
+        for(int i = 0; i < limb.numInputs; i++)
+        {
+            Limb limbRef = limb.prevLimb;
+            if(i == 0)
+            {
+                if(limb.prevLimb == null)
+                {
+                    // corresponds to the entry at [0, 0], which is of the form: M_{1, 0}^{-1} [A_0] e^{[A_0] \theta_0}
+                    // M_{n, n-1}^{-1} [A_n] e^{[A_n] \theta_n}
+                    worldPosesJacobian[limb.inputOffset, limb.inputOffset] = SE3.MatMul(SE3.PoseInverse(limb.homePose),
+                                                                                        SE3.MatMul(SE3.SkewedVector(limb.BodyScrewAxes[0]),
+                                                                                                   SE3.ScrewMatrixExponential(limb.BodyScrewAxes[0], theta[limb.inputOffset])));
+                }
+                else
+                {
+                    // entries on the diagonal for the first input are special since they reference the pose of the previous limb
+                    // T_{0 n-1} M_{n, n-1}^{-1} [A_n] e^{[A_n] \theta_n}
+                    worldPosesJacobian[limb.inputOffset, limb.inputOffset] = SE3.MatMul(worldPoses[limb.prevLimb.inputOffset + limb.prevLimb.numInputs - 1],
+                                                                                 SE3.MatMul(SE3.PoseInverse(limb.homePose),
+                                                                                    SE3.MatMul(SE3.SkewedVector(limb.BodyScrewAxes[0]),
+                                                                                         SE3.ScrewMatrixExponential(limb.BodyScrewAxes[0], theta[limb.inputOffset]))));
+                }
+
+                while(null != limbRef)
+                {
+                    for(int limbIndex = 0; limbIndex < limbRef.numInputs; limbIndex++)
+                    {
+                        worldPosesJacobian[limb.inputOffset, limbRef.inputOffset + limbIndex] = SE3.MatMul(worldPosesJacobian[limbRef.inputOffset + limbRef.numInputs - 1, 
+                                                                                                                              limbRef.inputOffset + limbIndex], 
+                                                                                                           relPoseInv);
+                    }
+                    limbRef = limbRef.prevLimb;
+                }
+            }
+            else
+            {
+                //Debug.Log($"WorldPosesJac [{limb.inputOffset + i}, {limb.inputOffset + i}] calculation");
+                // for inputs after the first, M_{n, n-1} = Identity(4), so diagonal elements are of the form T_{0 n-1} [A_n] e^{[A_n] \theta_n}
+                worldPosesJacobian[limb.inputOffset + i, limb.inputOffset + i] = SE3.MatMul(worldPoses[limb.inputOffset + i - 1],
+                                                                                     SE3.MatMul(SE3.SkewedVector(limb.BodyScrewAxes[i]),
+                                                                                         SE3.ScrewMatrixExponential(limb.BodyScrewAxes[i], theta[limb.inputOffset + i])));
+                while(null != limbRef)
+                {
+                    for(int limbIndex = 0; limbIndex < limbRef.numInputs; limbIndex++)
+                    {
+                        worldPosesJacobian[limb.inputOffset+i, limbRef.inputOffset + limbIndex] = SE3.MatMul(worldPosesJacobian[limb.inputOffset + i - 1, limbRef.inputOffset + limbIndex],
+                                                                                                           relPoseInv);
+                    }
+                    limbRef = limbRef.prevLimb;
+                }
+            }
+            
+
+            //populating unfilled indecies with 0
+            for(int j = 0; j < worldPosesJacobian.GetLength(0); j++)
+            {
+                if(worldPosesJacobian[limb.inputOffset+i, j] == null)
+                {
+                    //Debug.Log($"Filling worldPoses[{limb.inputOffset+i}, {j}] with 0 4x4");
+                    worldPosesJacobian[limb.inputOffset+i, j] = SE3.zero4x4;
+                }
+            }
+        }
+
         for(int i = 0; i < limb.nextLimbs.Length; i++)
         {
-            CalcWorldPoses(limb.nextLimbs[i], ref relativePoses, ref worldPoses);
+            CalcWorldPoses(limb.nextLimbs[i], ref relativePoses, ref worldPoses, ref theta, ref worldPosesJacobian);
         }
     }
     public Limb FindLimbByName(string target)
@@ -340,7 +538,7 @@ public class ConnectedLimbSystem
         }
         else
         {
-            Debug.LogException(new NullReferenceException($"Limb by name {target} not found"));
+            //Debug.LogException(new NullReferenceException($"Limb by name {target} not found"));
             return null;
         }
     }
@@ -385,6 +583,7 @@ public class Limb
     public GameObject visObject;
     public double mass;
     public double[,] inertia; // inertia tensor of the limb
+    public double[,] inertialTensor; //[[mI, 0], [0, inertia]]
     public int numInputs;
     public double[] lowerJointLimits;
     public double[] upperJointLimits;
@@ -401,10 +600,10 @@ public class Limb
     // SE(3) matrix representing the previous link frame in the current link frame with all joint angles = 0
     // represents M_{i. i-1} from "Modern Robotics: Mechanics, Planning, and Control" by  Kevin M. Lynch and Frank Chongwoo Park
     public double[,] relLinkPose;
-    public double[][] BodyScrewAxes; // 6x1 vectors in base frame representing the rotation axes for inputs at home
-    public double[][] LinkScrewAxes; // 6x1 vectors in link frame representing the rotation axes for inputs at home
+    public double[][] WorldScrewAxes; // 6x1 vectors in base frame representing the rotation axes for inputs at home
+    public double[][] BodyScrewAxes; // 6x1 vectors in link frame representing the rotation axes for inputs at home
 
-    public Limb(string name, GameObject visObject, double limbMass, double3 limbInertia,
+    public Limb(string name, GameObject visObject, double limbMass, double[] limbInertia,
         string prevLimbName, string[] nextLimbNames, double[,] homePose,
         double[][] screwRotAxes, double[][] screwPivotPoints,
         double[] lowerJointLimits = null, double[] upperJointLimits = null)
@@ -446,6 +645,9 @@ public class Limb
         this.inertia = new double[,]{{limbInertia[0], 0, 0, },
                                      { 0, limbInertia[1], 0, },
                                      { 0, 0, limbInertia[2] }};
+        this.inertialTensor = SE3.BlockMatrix(new double[][][,] { new double[][,]{ this.inertia, null},
+                                                                  new double[][,]{ null, SE3.MatMulScalar(SE3.Identity(3), limbMass)}});
+
         this.prevLimbName = prevLimbName;
         if(nextLimbNames == null)
         {
@@ -466,47 +668,47 @@ public class Limb
             this.homePose = homePose;
         }
 
-        this.BodyScrewAxes = new double[numInputs][];
+        this.WorldScrewAxes = new double[numInputs][];
         for(int i = 0; i < numInputs; i++)
         {
-            this.BodyScrewAxes[i] = new double[6];
-            this.BodyScrewAxes[i][0] = screwRotAxes[i][0];
-            this.BodyScrewAxes[i][1] = screwRotAxes[i][1];
-            this.BodyScrewAxes[i][2] = screwRotAxes[i][2];
+            this.WorldScrewAxes[i] = new double[6];
+            this.WorldScrewAxes[i][0] = screwRotAxes[i][0];
+            this.WorldScrewAxes[i][1] = screwRotAxes[i][1];
+            this.WorldScrewAxes[i][2] = screwRotAxes[i][2];
 
             if(screwRotAxes[i][0] == 0 && screwRotAxes[i][1] == 0 && screwRotAxes[i][2] == 0)
             {
-                this.BodyScrewAxes[i][3] = screwPivotPoints[i][0];
-                this.BodyScrewAxes[i][4] = screwPivotPoints[i][1];
-                this.BodyScrewAxes[i][5] = screwPivotPoints[i][2];
+                this.WorldScrewAxes[i][3] = screwPivotPoints[i][0];
+                this.WorldScrewAxes[i][4] = screwPivotPoints[i][1];
+                this.WorldScrewAxes[i][5] = screwPivotPoints[i][2];
             }
             else
             {
-                double[] temp = SE3.MatMul(SE3.MatMul(SE3.SkewedVector(screwRotAxes[i]), -1.0), screwPivotPoints[i]);
-                this.BodyScrewAxes[i][3] = temp[0];
-                this.BodyScrewAxes[i][4] = temp[1];
-                this.BodyScrewAxes[i][5] = temp[2];
+                double[] temp = SE3.MatMul(SE3.SkewedVector(SE3.MatMulScalar(screwRotAxes[i], -1.0)), screwPivotPoints[i]);
+                this.WorldScrewAxes[i][3] = temp[0];
+                this.WorldScrewAxes[i][4] = temp[1];
+                this.WorldScrewAxes[i][5] = temp[2];
             }
         }
 
-        this.LinkScrewAxes = new double[numInputs][];
+        this.BodyScrewAxes = new double[numInputs][];
 
 
         for(int i = 0; i < numInputs; i++)
         {
-            (this.LinkScrewRotAxes[i], this.LinkScrewTransAxes[i]) = SE3.AdjointBigSE3(SE3.PoseInverse(homePose), this.BodyScrewRotAxes[i], this.BodyScrewTransAxes[i]);
+            this.BodyScrewAxes[i] = SE3.MatMul(SE3.AdjointBigSE3(SE3.PoseInverse(homePose)), this.WorldScrewAxes[i]);
         }
 
     }
-    public double4x4 RelativePoseFromInput(double[] positionsVector)
+    public double[,] RelativePoseFromInput(double[] positionsVector)
     {
         // gives the transform from the this limb to the previous limb with rotations
-        double4x4 output = double4x4.identity;
+        double[,] output = SE3.Identity(4);
         for(int i = 0; i < this.numInputs; i++)
         {
-            output = math.mul(SE3.ScrewMatrixExponential(-1 * this.LinkScrewRotAxes[i], -1 * this.LinkScrewTransAxes[i], positionsVector[this.inputOffset + i]), output);
+            output = SE3.MatMul(SE3.ScrewMatrixExponential(SE3.MatMulScalar(this.BodyScrewAxes[i], -1.0), positionsVector[this.inputOffset + i]), output);
         }
-        return math.mul(output, this.relLinkPose);
+        return SE3.MatMul(output, this.relLinkPose);
     }
 
     public override string ToString()

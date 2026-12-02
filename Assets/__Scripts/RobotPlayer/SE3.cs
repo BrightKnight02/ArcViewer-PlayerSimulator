@@ -7,6 +7,8 @@ using UnityEngine.UIElements;
 
 public class SE3
 {
+    public static double[] zero6 = new double[6];
+    public static double[,] zero4x4 = new double[4, 4];
     public static double[,] ScrewMatrixExponential(double[] screwAxis, double theta)
 
 
@@ -15,9 +17,11 @@ public class SE3
         double[] v = new double[] { screwAxis[3], screwAxis[4], screwAxis[5] };
 
         double[,] omegaSkewed = SkewedVector(omega);
-        double[,] rotationMatrix = MatAdd(IdentityMatrix(3), MatAdd(MatMulScalar(omegaSkewed, math.sin(theta)), MatMulScalar(MatMul(omegaSkewed, omegaSkewed), 1.0-math.cos(theta))));
+        double[,] rotationMatrix = MatAdd(Identity(3), 
+                                   MatAdd(MatMulScalar(omegaSkewed, math.sin(theta)), 
+                                          MatMulScalar(MatMul(omegaSkewed, omegaSkewed), 1.0 - math.cos(theta))));
 
-        double[,] G_theta = MatAdd(MatMulScalar(IdentityMatrix(3), theta), MatAdd(MatMulScalar(omegaSkewed, 1.0-math.cos(theta)), MatMulScalar(MatMul(omegaSkewed, omegaSkewed), theta - math.sin(theta))));
+        double[,] G_theta = MatAdd(MatMulScalar(Identity(3), theta), MatAdd(MatMulScalar(omegaSkewed, 1.0 - math.cos(theta)), MatMulScalar(MatMul(omegaSkewed, omegaSkewed), theta - math.sin(theta))));
 
         double[] position = MatMul(G_theta, v);
 
@@ -69,13 +73,13 @@ public class SE3
         double[,] rotInv = RotationInverse(ExtractPoseRotation(pose));
         double[] pos = ExtractPosePos(pose);
 
-        return PoseFromRotAndPos(rotInv, MatMulScalar(MatMul(rotInv, ColFromVect(pos)), -1.0));
+        return PoseFromRotAndPos(rotInv, MatMulScalar(MatMul(rotInv, pos), -1.0));
     }
 
 
     public static double[] ExtractPosePos(double[,] pose)
     {
-        return new double[] { pose[0, 3], pose[1, 3], pose[1, 3] };
+        return new double[] { pose[0, 3], pose[1, 3], pose[2, 3] };
     }
 
 
@@ -118,7 +122,7 @@ public class SE3
 
     public static double[,] PoseFromPos(double[] pos)
     {
-        return PoseFromRotAndPos(IdentityMatrix(3), pos);
+        return PoseFromRotAndPos(Identity(3), pos);
     }
 
     public static double[,] PoseFromRotAndPos(double[,] rot, double[] pos)
@@ -242,6 +246,16 @@ public class SE3
         }
         return output;
     }
+    public static double[] MatMulScalar(double[] A, double b)
+    {
+        double[] output = (double[])A.Clone();
+
+        for(int i = 0; i < A.Length; i++)
+        {
+            output[i] *= b;
+        }
+        return output;
+    }
 
     public static double[,] BlockMatrix(double[][][,] blocks)
     {
@@ -324,7 +338,7 @@ public class SE3
         return output;
     }
 
-    public static double[,] IdentityMatrix(int size)
+    public static double[,] Identity(int size)
     {
         double[,] output = new double[size, size];
         for(int i = 0; i < size; i++)
@@ -350,9 +364,70 @@ public class SE3
         {
             for(int j = 0; j < ACols; j++)
             {
-                output[i, j] = A[i, j] = B[i, j];
+                output[i, j] = A[i, j] + B[i, j];
             }
         }
         return output;
     }
+    public static double[] MatAdd(double[] A, double[] B)
+    {
+
+        if(A.Length != B.Length)
+        {
+            throw new ArgumentException($"A {A.Length} vector cannot be added to a {B.Length} vector!");
+        }
+        double[] output = new double[A.Length];
+        for(int i = 0; i < A.Length; i++)
+        {
+            output[i] = A[i] + B[i];
+        }
+        return output;
+    }
+
+    public static string ArrayToString(double[,] array)
+    {
+        string output = "[[";
+        for(int i = 0; i < array.GetLength(1); i++)
+        {
+            for(int j = 0; j < array.GetLength(0); j++)
+            {
+                output += array[i, j].ToString("G3") + ", ";
+            }
+            output += "]";
+            if(i != array.GetLength(1) - 1)
+            {
+                output += "\n";
+            }
+        }
+        output += "]";
+        return output;
+    }
+    public static string ArrayToString(double[][] array)
+    {
+        string output = "[";
+        for(int i = 0; i < array.Length; i++)
+        {
+            for(int j = 0; j < array[i].Length; j++)
+            {
+                output += array[i][j].ToString("G3") + ", ";
+            }
+            output += "]\n";
+        }
+        output += "\n";
+        return output;
+    }
+
+    public static string ArrayToString(double[] array)
+    {
+        string output = "[";
+        for(int i = 0; i < array.Length; i++)
+        {
+            output += array[i].ToString("G3") + ", ";
+
+        }
+        output += "]\n";
+        return output;
+    }
+
+
 }

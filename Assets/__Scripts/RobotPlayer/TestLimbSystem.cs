@@ -1,5 +1,6 @@
-using UnityEngine;
+using System;
 using Unity.Mathematics;
+using UnityEngine;
 
 public class TestLimbSystem : MonoBehaviour
 {
@@ -10,50 +11,53 @@ public class TestLimbSystem : MonoBehaviour
     public double[] theta;
     public double[] dtheta;
     public double[] ddtheta;
-    public double[] tau;
-    public double4x4[] worldPoses;
+    public string tauString;
+    public string worldStrings;
+    public string relativeStrings;
 
-    public double4x4 debugPose1;
-    public double4x4 debugPose2;
+    public double[][,] relativePosesdb;
 
-    public double4x4[] relativePosesdb;
+    public double[][] twists;
+    public string twistsString;
 
-    public double3[] twistRotdb;
-    public double3[] twistTransdb;
+    public double[][] dTwists;
 
-    public double3[] dTwistRotdb;
-    public double3[] dTwistTransdb;
+    public double[][] wrenches;
 
-    public double3[] wrenchMomentsdb;
-    public double3[] wrenchForcesdb;
+    public string WorldAxesStrings;
+
+
+    public double[] tau; 
+    public double[][,] worldPoses;
+    public double[,] tauJacobian;
+    public double[,][,] worldPoseJacobian;
 
     private double[] thetaMod;
-
     //limb1 definitions
-    private static double4x4 limb1Home = new double4x4(1, 0, 0, 0,
-                                              0, 1, 0, 0.5f,
-                                              0, 0, 1, 1,
-                                              0, 0, 0, 1);
-    private static double3[] limb1ScrewRot = { new double3(1, 0, 0),
-                                              new double3(0, 1, 0) };
-    private static double3[] limb1ScrewPos = { new double3(0, 0, 1),
-                                              new double3(0, 0, 1) };
+    private static double[,] limb1Home = new double[,]{{ 1, 0, 0, 0 },
+                                                       { 0, 1, 0, 0.5 },
+                                                       { 0, 0, 1, 1 },
+                                                       { 0, 0, 0, 1 }};
+    private static double[][] limb1ScrewRot = { new double[]{ 1, 0, 0 },
+                                                new double[]{ 0, 1, 0 } };
+    private static double[][] limb1ScrewPos = { new double[]{ 0, 0, 1 },
+                                                new double[]{ 0, 0, 1 } };
 
     //limb2 definitions
-    private static double4x4 limb2Home = new double4x4(1, 0, 0, 0,
-                                                     0, 1, 0, 1.5f,
-                                                     0, 0, 1, 1,
-                                                     0, 0, 0, 1);
-    private static double3[] limb2ScrewRot = { new double3(0, 0, 1) };
-    private static double3[] limb2ScrewPos = { new double3(0, 1, 1) };
+    private static double[,] limb2Home = new double[,]{{ 1, 0, 0, 0 },
+                                                       { 0, 1, 0, 1.5 },
+                                                       { 0, 0, 1, 1 },
+                                                       { 0, 0, 0, 1 } };
+    private static double[][] limb2ScrewRot = { new double[] { 0, 0, 1 } };
+    private static double[][] limb2ScrewPos = { new double[] { 0, 1, 1 } };
 
     //limb3 definitions
-    private static double4x4 limb3Home = new double4x4(1, 0, 0, 0,
-                                                     0, 1, 0, 2.5f,
-                                                     0, 0, 1, 1,
-                                                     0, 0, 0, 1);
-    private static double3[] limb3ScrewRot = { new double3(1, 0, 0) };
-    private static double3[] limb3ScrewPos = { new double3(0, 2, 1) };
+    private static double[,] limb3Home = new double[,]{{ 1, 0, 0, 0 },
+                                                       { 0, 1, 0, 2.5 },
+                                                       { 0, 0, 1, 1 },
+                                                       { 0, 0, 0, 1 } };
+    private static double[][] limb3ScrewRot = { new double[] { 1, 0, 0 } };
+    private static double[][] limb3ScrewPos = { new double[] { 0, 2, 1 } };
 
 
     static ConnectedLimbSystem testLimbSys;
@@ -61,9 +65,9 @@ public class TestLimbSystem : MonoBehaviour
 
     private void Start()
     {
-        Limb limb1 = new Limb("limb1", Object.Instantiate(limbPrefab), 12, new double3(1.0625f, .125f, 1.0625f), null, new string[] { "limb2" }, limb1Home, limb1ScrewRot, limb1ScrewPos);
-        Limb limb2 = new Limb("limb2", Object.Instantiate(limbPrefab), 12, new double3(1.0625f, .125f, 1.0625f), "limb1", new string[] { "limb3" }, limb2Home, limb2ScrewRot, limb2ScrewPos);
-        Limb limb3 = new Limb("limb3", Object.Instantiate(limbPrefab), 12, new double3(1.0625f, .125f, 1.0625f), "limb2", null, limb3Home, limb3ScrewRot, limb3ScrewPos);
+        Limb limb1 = new Limb("limb1", GameObject.Instantiate(limbPrefab), 1, new double[] { 1.0625f, .125f, 1.0625f }, null, new string[] { "limb2" }, limb1Home, limb1ScrewRot, limb1ScrewPos);
+        Limb limb2 = new Limb("limb2", GameObject.Instantiate(limbPrefab), 1, new double[] { 1.0625f, .125f, 1.0625f }, "limb1", new string[] { "limb3" }, limb2Home, limb2ScrewRot, limb2ScrewPos);
+        Limb limb3 = new Limb("limb3", GameObject.Instantiate(limbPrefab), 1, new double[] { 1.0625f, .125f, 1.0625f }, "limb2", null, limb3Home, limb3ScrewRot, limb3ScrewPos);
         Limb[] testLimbs = { limb1, limb2, limb3 };
         testLimbSys = new ConnectedLimbSystem(testLimbs, "test");
 
@@ -71,7 +75,7 @@ public class TestLimbSystem : MonoBehaviour
         theta = new double[testLimbSys.numInputs];
         dtheta = new double[testLimbSys.numInputs];
         ddtheta = new double[testLimbSys.numInputs];
-        tau = new double[testLimbSys.numInputs];
+
     }
 
     void Update()
@@ -87,21 +91,36 @@ public class TestLimbSystem : MonoBehaviour
         {
             thetaMod[i] = theta[i] * math.PI;
         }
+
         testLimbSys.OrientGameObjects(thetaMod);
-        debugPose1 = testLimbSys.debugPose1;
-        debugPose2 = testLimbSys.debugPose2;
-        (tau, worldPoses) = testLimbSys.InverseDynamicsInputs(thetaMod, dtheta, ddtheta);
+        (tau, worldPoses, tauJacobian, worldPoseJacobian) = testLimbSys.InverseDynamicsInputs(thetaMod, dtheta, ddtheta);
 
         relativePosesdb = testLimbSys.relativePosesdb;
 
-        twistRotdb = testLimbSys.twistRotdb;
-        twistTransdb = testLimbSys.twistTransdb;
+        twists = testLimbSys.twistsdb;
 
-        dTwistRotdb = testLimbSys.dTwistRotdb;
-        dTwistTransdb = testLimbSys.dTwistTransdb;
+        dTwists = testLimbSys.dTwistsdb;
 
-        wrenchMomentsdb = testLimbSys.wrenchMomentsdb;
-        wrenchForcesdb = testLimbSys.wrenchForcesdb;
+        wrenches = testLimbSys.wrenchesdb;
+
+        tauString = SE3.ArrayToString(tau);
+        worldStrings = SE3.ArrayToString(worldPoses[0]) + " \n";
+        for(int i = 1; i < worldPoses.Length; i++)
+        {
+            worldStrings += SE3.ArrayToString(worldPoses[i]) + " \n";
+        }
+        
+        relativeStrings = SE3.ArrayToString(relativePosesdb[0]) + " \n";
+        twistsString = SE3.ArrayToString(twists[0]) + "\n ";
+        WorldAxesStrings = SE3.ArrayToString(testLimbSys.limbWorldScrews[0]) + "\n";
+        for(int i = 1; i < relativePosesdb.Length; i++)
+        {
+            relativeStrings += SE3.ArrayToString(relativePosesdb[i]) + " \n";
+            twistsString += SE3.ArrayToString(twists[i]) + "\n ";
+            WorldAxesStrings += SE3.ArrayToString(testLimbSys.limbWorldScrews[i]) + "\n";
+        }
+
+
     }
 
 }
