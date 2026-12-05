@@ -169,10 +169,10 @@ public class SE3
 
     public static double[,] MatMul(double[,] A, double[,] B)
     {
-        int ACols = A.GetLength(0);
-        int ARows = A.GetLength(1);
-        int BCols = B.GetLength(0);
-        int BRows = B.GetLength(1);
+        int ACols = A.GetLength(1);
+        int ARows = A.GetLength(0);
+        int BCols = B.GetLength(1);
+        int BRows = B.GetLength(0);
 
         if(ACols != BRows)
         {
@@ -418,6 +418,18 @@ public class SE3
     }
 
     public static string ArrayToString(double[] array)
+    {
+        string output = "[";
+        for(int i = 0; i < array.Length; i++)
+        {
+            output += array[i].ToString("G3") + ", ";
+
+        }
+        output += "]\n";
+        return output;
+    }
+
+    public static string ArrayToString(float[] array)
     {
         string output = "[";
         for(int i = 0; i < array.Length; i++)

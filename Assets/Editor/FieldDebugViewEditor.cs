@@ -1,3 +1,6 @@
+// AI generated
+// I did not want to try and figure out how to do this myself, and I badly needed it to debug
+
 using UnityEditor;
 using UnityEngine;
 

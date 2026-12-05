@@ -8,55 +8,73 @@ using CsvHelper;
 
 public class OptimizationManager
 {
-    private static double simDT = 1e-2;
-    private static double timeOffset = 0.25;
-    private static int timeIndexChange = (int)(timeOffset / simDT);
+    private static double simDT = 5e-2;
     static int numNoteConstraints = 1;
     static int numWallConstraints = 0;
     static int numBombConstraints = 0;
 
 
     private static double[] theta0;
-    private static ConnectedLimbSystem robotSys;
+    public static ConnectedLimbSystem robotSys;
     public static bool optRunning = false;
 
 
     private static (double[], double[]) StateDerivatives(double[] states, OptiInfoContainer optiInfo)
     {
+        //Debug.Log("State Derivative Calculation");
+        Debug.Log(optiInfo.times[0]);
+        Debug.Log(optiInfo.times[^1]);
+        // determines the velocities and accelerations required to get the states vector
         double[] velocities = new double[optiInfo.totalNumStates];
         double[] acceleraitons = new double[optiInfo.totalNumStates];
 
-        //set the initial positions
+        int lastStatesStart = optiInfo.totalNumStates - robotSys.numInputs - 1;
 
-        for(int i = 0; i < optiInfo.numTimeSteps - 1; i++)
-        {
-            //outer loop to get time index, inner loop to step through joint index
-            for(int j = 0; j < robotSys.numInputs; j++)
-            {
-                velocities[j + i * robotSys.numInputs] = (states[j + (i + 1) * robotSys.numInputs] - states[j + i * robotSys.numInputs]) / simDT;
-            }
-        }
+
+        // first and last entry depend on the start and end indeces not the optimization list
         for(int j = 0; j < robotSys.numInputs; j++)
         {
-            velocities[j + (optiInfo.numTimeSteps - 1) * robotSys.numInputs] = velocities[j + (optiInfo.numTimeSteps - 2) * robotSys.numInputs];
+            //Debug.Log($"t=0 derivative calculation {j}");
+            velocities[j] = (states[j + 1] - optiInfo.startState[j]) * 0.5 / simDT;
+            //Debug.Log($"t=end derivative calculation {j}");
+            velocities[lastStatesStart + j] = (optiInfo.endState[j] - states[lastStatesStart + j]) * 0.5 / simDT;
         }
 
-        for(int i = 0; i < optiInfo.numTimeSteps - 2; i++)
+        for(int i = 1; i < optiInfo.numTimeSteps - 1; i++)
         {
+            //Debug.Log($"t={i} state calculation");
+            
             //outer loop to get time index, inner loop to step through joint index
-            for(int j = 0; j < robotSys.numInputs; j++)
+            for(int j = 1; j < robotSys.numInputs; j++)
             {
-                acceleraitons[j + i * robotSys.numInputs] = (velocities[j + (i + 1) * robotSys.numInputs] - velocities[j + i * robotSys.numInputs]) / simDT;
+                //Debug.Log($"index {j}");
+                velocities[j + i * robotSys.numInputs] = (states[j + (i + 1) * robotSys.numInputs] - states[j + (i - 1) * robotSys.numInputs]) / simDT;
             }
         }
+        //Debug.Log("Accelerations start");
+        
+        // first and last entry depend on the start and end indeces not the optimization list
+        for(int j = 0; j < robotSys.numInputs; j++)
+        {
+            acceleraitons[j] = (velocities[j + 1] - optiInfo.startVel[j]) * 0.5 / simDT;
+            acceleraitons[lastStatesStart + j] = (optiInfo.endVel[j] - velocities[lastStatesStart + j]) * 0.5 / simDT;
+        }
 
+        for(int i = 1; i < optiInfo.numTimeSteps - 1; i++)
+        {
+            //outer loop to get time index, inner loop to step through joint index
+            for(int j = 1; j < robotSys.numInputs; j++)
+            {
+                acceleraitons[j + i * robotSys.numInputs] = (velocities[j + (i + 1) * robotSys.numInputs] - velocities[j + (i - 1) * robotSys.numInputs]) / simDT;
+            }
+        }
+        //Debug.Log("State derivatives finished");
         return (velocities, acceleraitons);
     }
 
 
-    public static void FindOptimalTrajectory(double startTime, double endTime)
+    public static void FindOptimalTrajectory(double startTime, double endTime, double[] startState, double[] startVel, double[] startAccel, double[] endState, double[] endVel, double[] endAccel)
     {
-        Debug.Log("marker");
         optRunning = true;
 
         //robot setup
@@ -66,14 +84,14 @@ public class OptimizationManager
         float songDuration = SongManager.GetSongLength();
 
 
-        theta0 = new double[robotSys.numInputs];
-        for(int i = 3; i < theta0.Length; i++)
+        theta0 = new double[robotSys.numInputs]; // nominal start positions
+        for(int i = 2; i < theta0.Length; i++)
         {
             theta0[i] = (robotSys.jointUpperLimits[i] + robotSys.jointLowerLimits[i]) / 2;
         }
         theta0[1] = 0.81f;
 
-        OptiInfoContainer optiInfo = new OptiInfoContainer(ObjectManager.Instance, startTime, endTime);
+        OptiInfoContainer optiInfo = new OptiInfoContainer(ObjectManager.Instance, startTime, endTime, startState, startVel, startAccel, endState, endVel, endAccel);
 
         //initialize optimization guess and long bounds vectors
         double[] optiInitialStates = new double[optiInfo.totalNumStates];
@@ -108,7 +126,7 @@ public class OptimizationManager
         // * s=[1,1]        all variables have unit scale
         // * set ORBIT solver
         //
-        alglib.minnlccreatef(optiInfo.totalNumStates, optiInitialStates, 1e-4, out state);
+        alglib.minnlccreate(optiInfo.totalNumStates, optiInitialStates, out state);
         alglib.minnlcsetcond(state, epsx, maxits);
         alglib.minnlcsetscale(state, s);
         alglib.minnlcsetalgosqp(state);
@@ -134,7 +152,7 @@ public class OptimizationManager
         writer.WriteHeader("time", "State");
         for(int i = 0; i < optiInfo.numTimeSteps; i++)
         {
-            writer.WriteRecord(optiInfo.times[i].ToString(), string.Join(", ", optimalTraj[(i * robotSys.numInputs)..((i + 1) * robotSys.numInputs - 1)]));
+            writer.WriteRecord(optiInfo.times[i].ToString(), string.Join(", ", optimalTraj[(i * robotSys.numInputs)..((i + 1) * robotSys.numInputs)]));
         }
 
     }
@@ -154,38 +172,7 @@ public class OptimizationManager
 
         return (constraintLowerBounds, constraintUpperBounds);
     }
-    private static double[] EvaluateConstraints(OptiInfoContainer optiInfo, double[] states, 
-                                                double[][,] lHandPoses, double[][,] rhandPoses, 
-                                                double[][,] neckPoses)
-    {
-        double[] constraints = new double[optiInfo.totalConstraints];
-        double njs = BeatmapManager.CurrentDifficulty.noteJumpSpeed;
-        for(int noteIndex = 0; noteIndex < optiInfo.noteObjects.Length; noteIndex++)
-        {
-            Note curNote = optiInfo.noteObjects[noteIndex];
-            int timeIndex = NearestTimeIndex(curNote.Time, optiInfo.times);
-
-            //Debug.Log(timeIndex);
-            //Debug.Log(optiInfo.times[timeIndex]);
-
-            double[][,] handPoses = rhandPoses;
-            if(curNote.Color == 0)
-            {
-                handPoses = lHandPoses;
-            }
-            double positionErrorMagnitude = Mathf.Infinity;
-            double[] positionError;
-            for(int j = math.max(0, timeIndex - timeIndexChange); j <= timeIndex; j++)
-            {
-                positionError = SE3.MatAdd(SE3.ExtractPosePos(handPoses[j]), 
-                    new double[] {-curNote.Position[0], -curNote.Position[1], -(curNote.Time - optiInfo.times[j]) * njs * 0.5});
-                positionErrorMagnitude = math.min(positionErrorMagnitude, SE3.Dot(positionError, positionError));
-            }
-            constraints[noteIndex * numNoteConstraints] = positionErrorMagnitude;
-        }
-
-        return constraints;
-    }
+    
 
     private static int NearestTimeIndex(float objectTime, double[] times)
     {
@@ -209,36 +196,114 @@ public class OptimizationManager
         return index;
     }
 
-    private static double EvaluateCost(double[] torques, double[][,] pelvisPoses, OptiInfoContainer optiInfo)
+    private static void EvaluateCost(ref double cost, ref double[,] jac, double[] torques, double[,] wideTorqueJac, double[][,] pelvisPoses, double[,][,] pelvisPosesJac, OptiInfoContainer optiInfo)
     {
-        double[] pelvisPosHolder;
-        double springCost = 0;
+        const double stiffness = 1;
+        double[] pelvisPositions = new double[3 * optiInfo.numTimeSteps]; //[x1 y1 z1 x2 y2 z2...]^T
+        double[,] pelvisPositionsJac = new double[3 * optiInfo.numTimeSteps, optiInfo.totalNumStates];
         for(int i = 0; i < optiInfo.numTimeSteps; i++)
         {
-            pelvisPosHolder = SE3.ExtractPosePos(pelvisPoses[i]);
-            springCost += SE3.Dot(pelvisPosHolder, pelvisPosHolder);
+            // change in pelvis position from starting position to keep pelvis near zero position
+            pelvisPositions[i] = pelvisPoses[i][0, 3] - robotSys.limbs[optiInfo.pelvisIndex].homePose[0, 3];
+            pelvisPositions[i + 1] = pelvisPoses[i][1, 3] - robotSys.limbs[optiInfo.pelvisIndex].homePose[1, 3];
+            pelvisPositions[i + 2] = pelvisPoses[i][2, 3] - robotSys.limbs[optiInfo.pelvisIndex].homePose[2, 3];
+
+            for(int j = 0; j < robotSys.numInputs; j++)
+            {
+                int timeIndex = 3 * i;
+                pelvisPositionsJac[timeIndex, i * robotSys.numInputs + j] = pelvisPosesJac[i, j][0, 3];
+                pelvisPositionsJac[timeIndex + 1, i * robotSys.numInputs + j] = pelvisPosesJac[i, j][1, 3];
+                pelvisPositionsJac[timeIndex + 2, i * robotSys.numInputs + j] = pelvisPosesJac[i, j][2, 3];
+            }
         }
-        return SE3.Dot(torques, torques) + springCost;
+        cost = SE3.Dot(torques, torques) + stiffness * SE3.Dot(pelvisPositions, pelvisPositions);
+
+        
+        double[,] torqueJac = SE3.MatMul(wideTorqueJac, optiInfo.fullStateToFiniteMap);
+        alglib.rmatrixgemm(1, optiInfo.totalNumStates, optiInfo.totalNumStates, 2, SE3.RowFromVect(torques), 0, 0, 0, torqueJac, 0, 0, 0, 0, jac, 0, 0);
+
+        alglib.rmatrixgemm(1, optiInfo.totalNumStates, pelvisPositions.Length, 2, SE3.RowFromVect(pelvisPositions), 0, 0, 0, pelvisPositionsJac, 0, 0, 0, 1, jac, 0, 0);
+    }
+    private static void EvaluateConstraints(ref double[] foutput, ref double[,] jac,
+                                                OptiInfoContainer optiInfo, double[] states,
+                                                double[][,] lHandPoses, double[,][,] lHandPosesJac, 
+                                                double[][,] rhandPoses, double[,][,] rhandPosesJac,
+                                                double[][,] headPoses, double[,][,] headPosesJac)
+    {
+        double[] constraints = new double[optiInfo.totalConstraints];
+        double njs = BeatmapManager.CurrentDifficulty.noteJumpSpeed;
+        int errorSelected = 0;
+        for(int noteIndex = 0; noteIndex < optiInfo.noteObjects.Length; noteIndex++)
+        {
+            Note curNote = optiInfo.noteObjects[noteIndex];
+            int timeIndex = NearestTimeIndex(curNote.Time, optiInfo.times);
+
+            //Debug.Log(timeIndex);
+            //Debug.Log(optiInfo.times[timeIndex]);
+
+            double[][,] handPoses = rhandPoses;
+            double[,][,] handPosesJac = rhandPosesJac;
+            if(curNote.Color == 0)
+            {
+                handPoses = lHandPoses;
+                handPosesJac = lHandPosesJac;
+            }
+            double positionErrorMagnitude = Mathf.Infinity;
+            double[] positionError = new double[3];
+            for(int j = math.max(0, timeIndex); j <= timeIndex; j++)
+            {
+                positionError = SE3.MatAdd(SE3.ExtractPosePos(handPoses[j]),
+                    new double[] { -curNote.Position[0], -curNote.Position[1], -(curNote.Time - optiInfo.times[j]) * njs * 0.5 });
+                double thisErrorMag = SE3.Dot(positionError, positionError);
+                if(thisErrorMag < positionErrorMagnitude)
+                {
+                    positionErrorMagnitude = thisErrorMag;
+                    errorSelected = j;
+                }
+            }
+            foutput[1 + noteIndex * numNoteConstraints] = positionErrorMagnitude;
+
+            double[,] handPositionsJac = new double[3, robotSys.numInputs];
+            for(int j = 0; j < robotSys.numInputs; j++)
+            {
+                handPositionsJac[0, j] = handPosesJac[timeIndex, j][0, 3];
+                handPositionsJac[1, j] = handPosesJac[timeIndex, j][1, 3];
+                handPositionsJac[2, j] = handPosesJac[timeIndex, j][2, 3];
+            }
+
+            alglib.rmatrixgemm(1, robotSys.numInputs, 3, 2, SE3.RowFromVect(positionError), 0, 0, 0, handPositionsJac, 0, 0, 0, 0, jac, 1 + noteIndex * numNoteConstraints, timeIndex*robotSys.numInputs);
+        }
     }
 
-    public static void OptimizerFunction(double[] states, double[] foutput, object obj)
+    public static void OptimizerFunction(double[] states, double[] foutput, double[,] jac, object obj)
     {
+        Debug.Log("Calling optimizer function");
         OptiInfoContainer optiInfo = (OptiInfoContainer)obj;
         double[] velocities;
         double[] accelerations;
         (velocities, accelerations) = StateDerivatives(states, optiInfo);
 
         double[] allTorques = new double[optiInfo.totalNumStates];
-        double[][,] lHandPoses = new double[optiInfo.numTimeSteps][,];
-        double[][,] rhandPoses = new double[optiInfo.numTimeSteps][,];
-        double[][,] neckPoses = new double[optiInfo.numTimeSteps][,];
-        double[][,] pelvisPoses = new double[optiInfo.numTimeSteps][,];
+        double[,] wideTorqueJac = new double[optiInfo.totalNumStates, optiInfo.totalNumStates * 3]; // wide because it's j(theta, dtheta, ddtheta) not j(theta)
 
-        double[] torqueHolder = new double[robotSys.numInputs];
-        double[][,] poseHolder = new double[robotSys.numInputs][,];
+        double[][,] lHandPoses = new double[optiInfo.numTimeSteps][,];
+        double[,][,] lHandPosesJac = new double[optiInfo.numTimeSteps, robotSys.numInputs][,];
+
+        double[][,] rhandPoses = new double[optiInfo.numTimeSteps][,];
+        double[,][,] rHandPosesJac = new double[optiInfo.numTimeSteps, robotSys.numInputs][,];
+
+        double[][,] headPoses = new double[optiInfo.numTimeSteps][,];
+        double[,][,] headPosesJac = new double[optiInfo.numTimeSteps, robotSys.numInputs][,];
+
+        double[][,] pelvisPoses = new double[optiInfo.numTimeSteps][,];
+        double[,][,] pelvisPosesJac = new double[optiInfo.numTimeSteps, robotSys.numInputs][,];
+
+        double[] torqueHolder;
+        double[][,] poseHolder;
         double[,] tauJacobianHolder;
         double[,][,] worldPoseJacobianHolder;
 
+        //Debug.Log("Point 1");
         for(int i = 0; i < optiInfo.numTimeSteps; i++)
         {
             int startIndex = i * robotSys.numInputs;
@@ -246,28 +311,34 @@ public class OptimizationManager
             (torqueHolder, poseHolder, tauJacobianHolder, worldPoseJacobianHolder) = robotSys.InverseDynamicsInputs(states[startIndex..stopIndex],
                                                                                                                     velocities[startIndex..stopIndex],
                                                                                                                     accelerations[startIndex..stopIndex]);
+            //Debug.Log("Point 2");
             lHandPoses[i] = poseHolder[optiInfo.lHandIndex];
             rhandPoses[i] = poseHolder[optiInfo.rHandIndex];
-            neckPoses[i] = poseHolder[optiInfo.headIndex];
+            headPoses[i] = poseHolder[optiInfo.headIndex];
             pelvisPoses[i] = poseHolder[optiInfo.pelvisIndex];
+            //Debug.Log("Point 3");
+            alglib.rmatrixcopy(robotSys.numInputs, 3 * robotSys.numInputs, tauJacobianHolder, 0, 0, wideTorqueJac, startIndex, startIndex * 3);
+
             for(int j = 0; j < robotSys.numInputs; j++)
             {
                 allTorques[i * robotSys.numInputs + j] = torqueHolder[j];
+                lHandPosesJac[i, j] = worldPoseJacobianHolder[optiInfo.lHandIndex, j];
+                rHandPosesJac[i, j] = worldPoseJacobianHolder[optiInfo.rHandIndex, j];
+                headPosesJac[i, j] = worldPoseJacobianHolder[optiInfo.headIndex, j];
+                pelvisPosesJac[i, j] = worldPoseJacobianHolder[optiInfo.pelvisIndex, j];
             }
         }
 
-
-        double[] constraints = EvaluateConstraints(optiInfo, states, lHandPoses, rhandPoses, neckPoses);
-
-        foutput[0] = EvaluateCost(allTorques, pelvisPoses, optiInfo);
-        for(int i = 0; i < optiInfo.totalConstraints; i++)
-        {
-            foutput[i + 1] = constraints[i];
-        }
+        //Debug.Log("Point 4");
+        EvaluateCost(ref foutput[0], ref jac, allTorques, wideTorqueJac, pelvisPoses, pelvisPosesJac, optiInfo);
+        //Debug.Log("Point 5");
+        EvaluateConstraints(ref foutput, ref jac, optiInfo, states, lHandPoses, lHandPosesJac, rhandPoses, rHandPosesJac, headPoses, headPosesJac);
 
         optiInfo.iterationCounter++;
         //Debug.Log($"Function call: {optiInfo.iterationCounter}");
     }
+
+
     public class OptiInfoContainer
     {
         public Note[] noteObjects;
@@ -281,13 +352,21 @@ public class OptimizationManager
         public int lHandIndex;
         public int rHandIndex;
         public int pelvisIndex;
+        public double[] startState;
+        public double[] startVel;
+        public double[] startAccel;
+        public double[] endState;
+        public double[] endVel;
+        public double[] endAccel;
+        public double[,] fullStateToFiniteMap; //a big matrix that maps a diagonal matrix of the jacobians(theta, dtheta, ddtheta) to jacobian(theta)
 
         public int iterationCounter = 0;
 
-        public OptiInfoContainer(ObjectManager manager, double startTime, double endTime)
+        public OptiInfoContainer(ObjectManager manager, double startTime, double endTime, double[] startState, double[] startVel, double[] startAccel, double[] endState, double[] endVel, double[] endAccel)
         {
-            this.times = new double[(int)((endTime - startTime + 2 * timeOffset) / simDT)];
-            this.times[0] = startTime - timeOffset;
+            this.times = new double[(int)((endTime - startTime) / simDT) - 1];
+            this.times[0] = startTime + simDT; // should keep time steps in the range between the actual start time and end time 
+            // [start t1 ... tn end] includes the start end times, but the optimization goes over [t1...tn]
             for(int i = 1; i < times.Length; i++)
             {
                 times[i] = times[i - 1] + simDT;
@@ -300,6 +379,52 @@ public class OptimizationManager
             this.numTimeSteps = times.Length;
             this.totalNumStates = numTimeSteps * robotSys.numInputs;
 
+            this.startState = startState;
+            this.startVel = startVel;
+            this.startAccel = startAccel;
+            this.endState = endState;
+            this.endVel = endVel;
+            this.endAccel = endAccel;
+
+
+            double[][][,] mapBlocks = new double[3 * numTimeSteps][][,];
+            double[,] eyeStates = SE3.Identity(robotSys.numInputs);
+            double[,] velScaling = SE3.MatMulScalar(eyeStates, .5 / simDT); // I/2/dt
+            double[,] negVelScaling = SE3.MatMulScalar(eyeStates, -0.5 / simDT); // -I/2/dt
+            double[,] accelScaling = SE3.MatMulScalar(velScaling, 0.5 / simDT); // I/4/dt**2
+            double[,] negAccelScaling = SE3.MatMulScalar(velScaling, -1.0 / simDT); // -I/2/dt**2
+
+            // creates a block matrix that represents that transform done in StateDerivatives basically
+            for(int i = 0; i < numTimeSteps; i++)
+            {
+                {
+                    int blockRowIndex = 3 * i;
+                    mapBlocks[blockRowIndex] = new double[numTimeSteps][,];
+                    mapBlocks[blockRowIndex + 1] = new double[numTimeSteps][,];
+                    mapBlocks[blockRowIndex + 2] = new double[numTimeSteps][,];
+                    mapBlocks[blockRowIndex][i] = eyeStates;
+                    mapBlocks[blockRowIndex + 2][i] = negAccelScaling;
+
+                    if(i > 0)
+                    {
+                        mapBlocks[blockRowIndex + 1][i - 1] = negVelScaling;
+                    }
+                    if(i < numTimeSteps - 1)
+                    {
+                        mapBlocks[blockRowIndex + 1][i + 1] = velScaling;
+                    }
+                    if(i > 1)
+                    {
+                        mapBlocks[blockRowIndex + 2][i - 2] = accelScaling;
+                    }
+                    if(i < numTimeSteps - 2)
+                    {
+                        mapBlocks[blockRowIndex + 2][i + 2] = accelScaling;
+                    }
+                }
+            }
+
+            this.fullStateToFiniteMap = SE3.BlockMatrix(mapBlocks);
 
             MapElementList<Note> noteObjects = manager.noteManager.Objects;
             MapElementList<Wall> wallObjects = manager.wallManager.Objects;
