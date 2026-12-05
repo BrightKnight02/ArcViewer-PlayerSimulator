@@ -209,8 +209,8 @@ public class SE3
     }
     public static double[] MatMul(double[] a, double[,] B)
     {
-        int BCols = B.GetLength(0);
-        int BRows = B.GetLength(1);
+        int BRows = B.GetLength(0);
+        int BCols = B.GetLength(1);
         int aLength = a.Length;
 
         if(BRows != aLength)

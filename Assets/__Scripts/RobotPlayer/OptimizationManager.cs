@@ -4,11 +4,12 @@ using NUnit.Framework;
 using System;
 using System.Runtime.CompilerServices;
 using CsvHelper;
+using System.Linq;
 
 
 public class OptimizationManager
 {
-    private static double simDT = 5e-2;
+    private static double simDT = 2e-2;
     static int numNoteConstraints = 1;
     static int numWallConstraints = 0;
     static int numBombConstraints = 0;
@@ -43,7 +44,7 @@ public class OptimizationManager
         for(int i = 1; i < optiInfo.numTimeSteps - 1; i++)
         {
             //Debug.Log($"t={i} state calculation");
-            
+
             //outer loop to get time index, inner loop to step through joint index
             for(int j = 1; j < robotSys.numInputs; j++)
             {
@@ -52,7 +53,7 @@ public class OptimizationManager
             }
         }
         //Debug.Log("Accelerations start");
-        
+
         // first and last entry depend on the start and end indeces not the optimization list
         for(int j = 0; j < robotSys.numInputs; j++)
         {
@@ -172,7 +173,7 @@ public class OptimizationManager
 
         return (constraintLowerBounds, constraintUpperBounds);
     }
-    
+
 
     private static int NearestTimeIndex(float objectTime, double[] times)
     {
@@ -218,7 +219,7 @@ public class OptimizationManager
         }
         cost = SE3.Dot(torques, torques) + stiffness * SE3.Dot(pelvisPositions, pelvisPositions);
 
-        
+
         double[,] torqueJac = SE3.MatMul(wideTorqueJac, optiInfo.fullStateToFiniteMap);
         alglib.rmatrixgemm(1, optiInfo.totalNumStates, optiInfo.totalNumStates, 2, SE3.RowFromVect(torques), 0, 0, 0, torqueJac, 0, 0, 0, 0, jac, 0, 0);
 
@@ -226,17 +227,17 @@ public class OptimizationManager
     }
     private static void EvaluateConstraints(ref double[] foutput, ref double[,] jac,
                                                 OptiInfoContainer optiInfo, double[] states,
-                                                double[][,] lHandPoses, double[,][,] lHandPosesJac, 
+                                                double[][,] lHandPoses, double[,][,] lHandPosesJac,
                                                 double[][,] rhandPoses, double[,][,] rhandPosesJac,
                                                 double[][,] headPoses, double[,][,] headPosesJac)
     {
         double[] constraints = new double[optiInfo.totalConstraints];
         double njs = BeatmapManager.CurrentDifficulty.noteJumpSpeed;
-        int errorSelected = 0;
         for(int noteIndex = 0; noteIndex < optiInfo.noteObjects.Length; noteIndex++)
         {
             Note curNote = optiInfo.noteObjects[noteIndex];
             int timeIndex = NearestTimeIndex(curNote.Time, optiInfo.times);
+            int lookAwayDelta = (int)(0.05 / simDT); // means the hand hits within +- 0.05 seconds
 
             //Debug.Log(timeIndex);
             //Debug.Log(optiInfo.times[timeIndex]);
@@ -248,31 +249,90 @@ public class OptimizationManager
                 handPoses = lHandPoses;
                 handPosesJac = lHandPosesJac;
             }
-            double positionErrorMagnitude = Mathf.Infinity;
-            double[] positionError = new double[3];
-            for(int j = math.max(0, timeIndex); j <= timeIndex; j++)
+            int timeStart = math.max(0, timeIndex - lookAwayDelta);
+            int timeEnd = math.min(timeIndex + lookAwayDelta, optiInfo.times.Length);
+            int timeDelta = timeEnd - timeStart;
+            double[] positionErrorMagnitudes = new double[timeDelta];
+            double[] positionError = new double[3 * timeDelta];
+            double[,] positionErrorMagJac = new double[timeDelta, 3 * timeDelta];
+            double[,] handPositionsJac = new double[3 * timeDelta, robotSys.numInputs];
+            for(int j = 0; j < timeDelta; j++)
             {
-                positionError = SE3.MatAdd(SE3.ExtractPosePos(handPoses[j]),
-                    new double[] { -curNote.Position[0], -curNote.Position[1], -(curNote.Time - optiInfo.times[j]) * njs * 0.5 });
-                double thisErrorMag = SE3.Dot(positionError, positionError);
-                if(thisErrorMag < positionErrorMagnitude)
+                double[] handPos = SE3.ExtractPosePos(handPoses[j]);
+                int timeIndexAdj = 3 * j;
+                positionError[timeIndexAdj] = handPos[0] - curNote.Position[0];
+                positionError[timeIndexAdj + 1] = handPos[1] - curNote.Position[1];
+                positionError[timeIndexAdj + 2] = handPos[2] - (curNote.Time - optiInfo.times[j + timeStart]) * njs * 0.5;
+
+                positionErrorMagnitudes[j] = positionError[timeIndexAdj] * positionError[timeIndexAdj] + positionError[timeIndexAdj + 1] * positionError[timeIndexAdj + 1] + positionError[timeIndexAdj + 2] * positionError[timeIndexAdj + 2];
+                positionErrorMagJac[j, 3 * j] = 2 * positionError[3 * j];
+                positionErrorMagJac[j, 3 * j + 1] = 2 * positionError[3 * j + 1];
+                positionErrorMagJac[j, 3 * j + 2] = 2 * positionError[3 * j + 2];
+                for(int i = 0; i < robotSys.numInputs; i++)
                 {
-                    positionErrorMagnitude = thisErrorMag;
-                    errorSelected = j;
+                    handPositionsJac[timeIndexAdj, i] = handPosesJac[timeIndex, i][0, 3];
+                    handPositionsJac[timeIndexAdj + 1, i] = handPosesJac[timeIndex, i][1, 3];
+                    handPositionsJac[timeIndexAdj + 2, i] = handPosesJac[timeIndex, i][2, 3];
                 }
             }
-            foutput[1 + noteIndex * numNoteConstraints] = positionErrorMagnitude;
 
-            double[,] handPositionsJac = new double[3, robotSys.numInputs];
-            for(int j = 0; j < robotSys.numInputs; j++)
-            {
-                handPositionsJac[0, j] = handPosesJac[timeIndex, j][0, 3];
-                handPositionsJac[1, j] = handPosesJac[timeIndex, j][1, 3];
-                handPositionsJac[2, j] = handPosesJac[timeIndex, j][2, 3];
-            }
 
-            alglib.rmatrixgemm(1, robotSys.numInputs, 3, 2, SE3.RowFromVect(positionError), 0, 0, 0, handPositionsJac, 0, 0, 0, 0, jac, 1 + noteIndex * numNoteConstraints, timeIndex*robotSys.numInputs);
+            (double[] softMax, double[,] softMaxJac) = SoftMax(positionErrorMagnitudes, -5);
+            foutput[1 + noteIndex * numNoteConstraints] = SE3.Dot(softMax, positionErrorMagnitudes);
+
+            //Debug.Log("Matrix Sizes");
+
+            //Debug.Log($"softMaxJac: [{softMaxJac.GetLength(0)}, {softMaxJac.GetLength(1)}]");
+            //Debug.Log($"positionErrorMagnitudes: [{positionErrorMagnitudes.Length}]");
+            //Debug.Log($"softMax: [{softMax.Length}]");
+            
+            double[] smoothedMaxJac = SE3.MatAdd(SE3.MatMul(softMaxJac, positionErrorMagnitudes), softMax);
+            //Debug.Log($"smoothedMaxJac: [{smoothedMaxJac.Length}]");
+            //Debug.Log($"positionErrorMagJac: [{positionErrorMagJac.GetLength(0)}, {positionErrorMagJac.GetLength(1)}]");
+
+            double[] costPositionJac = SE3.MatMul(smoothedMaxJac, positionErrorMagJac);
+            //Debug.Log($"costPositionJac: [{costPositionJac.Length}]")
+            //Debug.Log($"handPositionsJac: [{handPositionsJac.GetLength(0)}, {handPositionsJac.GetLength(1)}]");
+
+            alglib.rmatrixgemm(1, robotSys.numInputs, costPositionJac.Length, 1, SE3.RowFromVect(costPositionJac), 0, 0, 0, handPositionsJac, 0, 0, 0, 0, jac, 1 + noteIndex * numNoteConstraints, timeStart * robotSys.numInputs);
         }
+    }
+
+    private static (double[], double[,]) SoftMax(double[] inputs, double temperature = 1)
+    {
+        int numEntries = inputs.Length;
+        double maxInput;
+        if(temperature > 0) maxInput = inputs.Max();
+        else maxInput = inputs.Min();
+
+        double[] softMax = new double[numEntries];
+        double[,] softMaxJac = new double[numEntries, numEntries];
+
+        double[] exponentials = new double[numEntries];
+        double denominator = 0;
+        for(int i = 0; i < numEntries; i++)
+        {
+            exponentials[i] = math.exp(temperature * (inputs[i] - maxInput));
+            denominator += exponentials[i];
+        }
+        for(int i = 0; i < numEntries; i++)
+        {
+            softMax[i] = exponentials[i] / denominator;
+        }
+        for(int i = 0; i < numEntries; i++)
+        {
+            for(int j = 0; j < numEntries; j++)
+            {
+                softMaxJac[i, j] = -temperature * softMax[i] * softMax[j];
+                if(i == j)
+                {
+                    softMaxJac[i, j] += temperature*softMax[i];
+                }
+            }
+        }
+
+
+        return (softMax, softMaxJac);
     }
 
     public static void OptimizerFunction(double[] states, double[] foutput, double[,] jac, object obj)

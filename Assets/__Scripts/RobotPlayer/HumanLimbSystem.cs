@@ -14,7 +14,7 @@ public class HumanLimbSystem
 
         //--------------------------------------------------------
         //torso limbs
-        double[] pelvisPos = new double[] { 0, 0.81f, 0 };
+        double[] pelvisPos = new double[] { 0, 0.81, 0 };
         GameObject pelvisObject = ScaledCube(.25f, 0.1f, 0.2f);
 
         Limb pelvis = new Limb("pelvis", pelvisObject, 4.98f, new double[] { 0.01f, 0.03f, 0.03f },
@@ -79,7 +79,7 @@ public class HumanLimbSystem
             "rightShoulder", new string[] {"rightLowerArm"}, SE3.PoseFromPos(rUArmCOM),
             new double[][] { new double[] { 0, 0, 1 }, new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 } },
             new double[][] { rUArmRot, rUArmRot, rUArmRot },
-            new double[] { -2.35f, -1.57f, -0.78f }, new double[] { 1.57f, 1.57f, 3.14f });
+            new double[] { -2.35f, -1.57f, -3.14f }, new double[] { 1.57f, 1.57f, 0.78f });
 
         double[] rLArmRot = SE3.MatAdd(rUArmCOM , new double[] { 0.27f, 0, 0 });
         double[] rLArmCOM = SE3.MatAdd(rLArmRot , new double[] { 0.11f, 0, 0 });
@@ -89,7 +89,7 @@ public class HumanLimbSystem
             "rightUpperArm", new string[] { "rightHand" }, SE3.PoseFromPos(rLArmCOM),
             new double[][] { new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 } },
             new double[][] { rLArmRot, rLArmRot },
-            new double[] { -0.78f, -1.57f }, new double[] { 3.141f, 1.48f });
+            new double[] { -0.78f, -1.48f }, new double[] { 3.141f, 1.57f });
 
         double[] rHandRot = SE3.MatAdd(rLArmCOM , new double[] { 0.22f, 0, 7.7e-5f });
         double[] rHandCOM = SE3.MatAdd(rHandRot , new double[] { 0.083f, 0, 0 });
@@ -99,7 +99,7 @@ public class HumanLimbSystem
             "rightLowerArm", null, SE3.PoseFromPos(rHandCOM),
             new double[][] { new double[] { 0, 0, 1 }, new double[] { 0, 1, 0 } },
             new double[][] { rHandRot, rHandRot },
-            new double[] { -0.87f, -0.34f }, new double[] { 1.04f, 0.52f });
+            new double[] { -0.87f, 0.52f }, new double[] { 1.04f, -0.34f });
 
         //--------------------------------------------------------
         //Left arm
