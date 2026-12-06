@@ -82,7 +82,7 @@ public class HumanRenderer : MonoBehaviour
             }
 
             int timeIndex = 0;
-            float songTime = SongManager.GetSongTime();
+            float songTime = SongManager.GetSongLength() * TimeManager.Progress;
             for(int i = 0; i < csvTimes.Length; i++)
             {
                 if(csvTimes[i] > songTime)

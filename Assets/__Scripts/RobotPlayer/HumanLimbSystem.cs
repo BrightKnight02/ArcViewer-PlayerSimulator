@@ -14,7 +14,7 @@ public class HumanLimbSystem
 
         //--------------------------------------------------------
         //torso limbs
-        double[] pelvisPos = new double[] { 0, 0.81, 0 };
+        double[] pelvisPos = new double[] { 0, 0.71, 0 };
         GameObject pelvisObject = ScaledCube(.25f, 0.1f, 0.2f);
 
         Limb pelvis = new Limb("pelvis", pelvisObject, 4.98f, new double[] { 0.01f, 0.03f, 0.03f },
@@ -99,7 +99,7 @@ public class HumanLimbSystem
             "rightLowerArm", null, SE3.PoseFromPos(rHandCOM),
             new double[][] { new double[] { 0, 0, 1 }, new double[] { 0, 1, 0 } },
             new double[][] { rHandRot, rHandRot },
-            new double[] { -0.87f, 0.52f }, new double[] { 1.04f, -0.34f });
+            new double[] { -0.87f, -0.52f }, new double[] { 1.04f, 0.34f });
 
         //--------------------------------------------------------
         //Left arm
@@ -112,7 +112,7 @@ public class HumanLimbSystem
             "ribs", new string[] { "leftUpperArm" }, SE3.PoseFromPos(lShoulderCOM),
             new double[][] { new double[] { 0, 0, 1 } },
             new double[][] { lShoulderRot },
-            new double[] { -0.087f }, new double[] { 0.785f });
+            new double[] { -0.785f }, new double[] { 0.087f });
 
         double[] lUArmRot = rUArmRot;
         double[] lUArmCOM = rUArmCOM;

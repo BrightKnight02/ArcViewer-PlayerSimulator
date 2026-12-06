@@ -9,11 +9,13 @@ public class RobotManager : MonoBehaviour
     public static ConnectedLimbSystem robotSystem;
     public MapElementList<Note> notes;
     public HumanRenderer humanRenderer;
+    public FieldDebugView fieldDebugView;
 
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
-        robotSystem = humanRenderer.robotSys;   
+        OptimizationManager.fieldDebugView = fieldDebugView;
+        robotSystem = humanRenderer.robotSys;
     }
 
     // Update is called once per frame
@@ -38,16 +40,29 @@ public class RobotManager : MonoBehaviour
             //OptiInfoContainer optiInfo = new OptiInfoContainer(ObjectManager.Instance, 2.5, 5, zeros, zeros, zeros, zeros, zeros, zeros);
 
             //Stopwatch stopwatch = new Stopwatch();
+            //TimeSpan ts = stopwatch.Elapsed;
+
+            //stopwatch.Start();
+            //robotSys.InverseDynamicsInputs(zeroPos, zeroStates, zeroStates);
+            //stopwatch.Stop();
+
+            //string elapsedTime = String.Format("{0:00}:{1:00}:{2:00}.{3:000}",
+            //    ts.Hours, ts.Minutes, ts.Seconds,
+            //    ts.Milliseconds);
+            //UnityEngine.Debug.Log($"Dynamics runtime: " + elapsedTime);
+
+
+
             //stopwatch.Start();
             //OptimizationManager.OptimizerFunction(new double[optiInfo.totalNumStates], new double[optiInfo.noteObjects.Length + 1], new double[optiInfo.noteObjects.Length + 1, optiInfo.totalNumStates], (object)optiInfo);
             //stopwatch.Stop();
 
-            //TimeSpan ts = stopwatch.Elapsed;
+            //ts = stopwatch.Elapsed;
 
             //// Format and display the TimeSpan value.
-            //string elapsedTime = String.Format("{0:00}:{1:00}:{2:00}.{3:00}",
+            //elapsedTime = String.Format("{0:00}:{1:00}:{2:00}.{3:000}",
             //    ts.Hours, ts.Minutes, ts.Seconds,
-            //    ts.Milliseconds / 10);
+            //    ts.Milliseconds);
             //UnityEngine.Debug.Log($"Step runtime: " + elapsedTime);
 
             humanRenderer.fileReady = true;

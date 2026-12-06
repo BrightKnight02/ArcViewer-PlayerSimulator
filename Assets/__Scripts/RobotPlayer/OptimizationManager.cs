@@ -9,6 +9,7 @@ using System.Linq;
 
 public class OptimizationManager
 {
+    public static FieldDebugView fieldDebugView;
     private static double simDT = 2e-2;
     static int numNoteConstraints = 1;
     static int numWallConstraints = 0;
@@ -88,11 +89,11 @@ public class OptimizationManager
         theta0 = new double[robotSys.numInputs]; // nominal start positions
         for(int i = 2; i < theta0.Length; i++)
         {
-            theta0[i] = (robotSys.jointUpperLimits[i] + robotSys.jointLowerLimits[i]) / 2;
+            theta0[i] = 0; // (robotSys.jointUpperLimits[i] + robotSys.jointLowerLimits[i]) / 2;
         }
-        theta0[1] = 0.81f;
-
         OptiInfoContainer optiInfo = new OptiInfoContainer(ObjectManager.Instance, startTime, endTime, startState, startVel, startAccel, endState, endVel, endAccel);
+        theta0[1] = robotSys.limbs[optiInfo.pelvisIndex].homePose[1, 3];
+
 
         //initialize optimization guess and long bounds vectors
         double[] optiInitialStates = new double[optiInfo.totalNumStates];
@@ -168,7 +169,8 @@ public class OptimizationManager
 
         for(int i = 0; i < optiInfo.noteObjects.Length; i++)
         {
-            constraintUpperBounds[numNoteConstraints * i] = 0.01 * 0.01; //115 scoring radius squared 
+            constraintUpperBounds[numNoteConstraints * i] = 1; // 0.01 * 0.01; //115 scoring radius squared 
+            constraintLowerBounds[numNoteConstraints * i] = -1; // 0.01 * 0.01; //115 scoring radius squared 
         }
 
         return (constraintLowerBounds, constraintUpperBounds);
@@ -264,10 +266,11 @@ public class OptimizationManager
                 positionError[timeIndexAdj + 1] = handPos[1] - curNote.Position[1];
                 positionError[timeIndexAdj + 2] = handPos[2] - (curNote.Time - optiInfo.times[j + timeStart]) * njs * 0.5;
 
-                positionErrorMagnitudes[j] = positionError[timeIndexAdj] * positionError[timeIndexAdj] + positionError[timeIndexAdj + 1] * positionError[timeIndexAdj + 1] + positionError[timeIndexAdj + 2] * positionError[timeIndexAdj + 2];
-                positionErrorMagJac[j, 3 * j] = 2 * positionError[3 * j];
-                positionErrorMagJac[j, 3 * j + 1] = 2 * positionError[3 * j + 1];
-                positionErrorMagJac[j, 3 * j + 2] = 2 * positionError[3 * j + 2];
+                // scalar rescales max allowed error to 1 
+                positionErrorMagnitudes[j] = (positionError[timeIndexAdj] * positionError[timeIndexAdj] + positionError[timeIndexAdj + 1] * positionError[timeIndexAdj + 1] + positionError[timeIndexAdj + 2] * positionError[timeIndexAdj + 2]) / (0.01 * 0.01); 
+                positionErrorMagJac[j, 3 * j] = 2 * positionError[3 * j] / (0.01 * 0.01);
+                positionErrorMagJac[j, 3 * j + 1] = 2 * positionError[3 * j + 1] / (0.01 * 0.01);
+                positionErrorMagJac[j, 3 * j + 2] = 2 * positionError[3 * j + 2] / (0.01 * 0.01);
                 for(int i = 0; i < robotSys.numInputs; i++)
                 {
                     handPositionsJac[timeIndexAdj, i] = handPosesJac[timeIndex, i][0, 3];
@@ -277,9 +280,9 @@ public class OptimizationManager
             }
 
 
-            (double[] softMax, double[,] softMaxJac) = SoftMax(positionErrorMagnitudes, -5);
+            (double[] softMax, double[,] softMaxJac) = SoftMax(positionErrorMagnitudes, -1.5);
             foutput[1 + noteIndex * numNoteConstraints] = SE3.Dot(softMax, positionErrorMagnitudes);
-
+            fieldDebugView.Capture(new double[][] { softMax });
             //Debug.Log("Matrix Sizes");
 
             //Debug.Log($"softMaxJac: [{softMaxJac.GetLength(0)}, {softMaxJac.GetLength(1)}]");
@@ -330,6 +333,7 @@ public class OptimizationManager
                 }
             }
         }
+        Debug.Log(SE3.ArrayToString(softMax));
 
 
         return (softMax, softMaxJac);
